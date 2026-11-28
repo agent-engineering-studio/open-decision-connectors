@@ -1,4 +1,9 @@
 # od-connectors-toolkit
 
-Toolkit condiviso per gli strumenti di fonte del server MCP `od-connectors`: uno strumento per fonte, un parametro `operazione`, schema `oneOf`, al massimo tre operazioni, errori in italiano e metadati `_meta` (`source`, `libraries`, `accepts_urls`, `temi`).
+Toolkit condiviso per gli strumenti di fonte del server MCP `od-connectors`: uno strumento per fonte, un parametro `operazione`, schema piatto (nessun `oneOf`/`$ref`), al massimo tre operazioni, errori in italiano e metadati `_meta` (`source`, `libraries`, `accepts_urls`, `temi`).
 
+
+
+Gli strumenti si registrano in un `ToolRegistry`, servito dal server MCP pubblico di basso livello. Gli strumenti con
+`accepts_urls=True` usano `safe_client()` per ogni richiesta verso un indirizzo scelto da chi chiama: rifiuta gli
+indirizzi interni al momento della connessione, anche dopo un redirect.

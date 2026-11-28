@@ -9,17 +9,19 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase, FuncMetadata
-from mcp.types import CallToolResult, TextContent
-from pydantic import BaseModel, ConfigDict, ValidationError
+from mcp.types import CallToolResult, TextContent, Tool, ToolAnnotations
+from pydantic import BaseModel, ValidationError
+
+from od_connectors_toolkit.net import UnsafeAddress
+from od_connectors_toolkit.params import ParamReason
 
 __all__ = [
     "MAX_OPERATIONS",
     "TEMI",
     "Operation",
     "SourceUnavailable",
+    "ToolRegistry",
     "add_source_tool",
     "tool_description",
     "tool_schema",
@@ -36,6 +38,8 @@ E_PARAMS = "Parametri non validi per l'operazione «{operazione}»: {dettagli}."
 D_MISSING = "manca «{campo}»"
 D_EXTRA = "«{campo}» non è previsto"
 D_INVALID = "«{campo}» non è valido: {motivo}"
+E_TOOL = "Strumento sconosciuto: «{tool}»."
+E_INTERNAL_ADDRESS = "L'indirizzo non può puntare a una rete interna."
 E_UNREACHABLE = "La fonte non è raggiungibile in questo momento."
 
 _NAME_OPERATION = re.compile(r"^[a-z][a-z_]{2,29}$")
@@ -43,6 +47,7 @@ _NAME_TOOL = re.compile(r"^[a-z][a-z_]{1,29}$")
 _URL_FIELDS = {"url", "urls", "portale"}
 _ECHO_MAX = 40  # nessun testo scelto da chi chiama rientra negli errori oltre questa lunghezza
 _DETAILS_MAX = 10
+_TOOL_ERROR_MAX = 300
 
 
 class SourceUnavailable(Exception):
@@ -59,23 +64,102 @@ class Operation:
 
 # --- schema e descrizione -------------------------------------------------------------------------------
 
+_COMBINATORS = frozenset({"oneOf", "anyOf", "allOf", "$ref", "$defs", "definitions"})
+
+
+def _inline(node: Any, defs: dict[str, Any], trail: tuple[str, ...] = ()) -> Any:
+    """Lo schema senza ``$ref``, ``$defs``, ``allOf``, ``anyOf``, ``oneOf``: i riferimenti sono sostituiti."""
+    if isinstance(node, list):
+        return [_inline(item, defs, trail) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:
+        ref = node["$ref"]
+        key = ref[len("#/$defs/"):] if isinstance(ref, str) and ref.startswith("#/$defs/") else None
+        if key is None or key not in defs:
+            raise ValueError(f"riferimento non risolvibile nello schema: {ref!r}")
+        if key in trail:
+            raise ValueError(f"modello ricorsivo nei parametri: {key}")
+        target = _inline(defs[key], defs, (*trail, key))
+        return {**target, **_inline({k: v for k, v in node.items() if k != "$ref"}, defs, trail)}
+    out: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in ("$defs", "definitions"):
+            continue
+        if key == "properties" and isinstance(value, dict):
+            out[key] = {name: _inline(sub, defs, trail) for name, sub in value.items()}
+        else:
+            out[key] = _inline(value, defs, trail)
+    if "allOf" in out:
+        items = out.pop("allOf")
+        if len(items) != 1:
+            raise ValueError("allOf non ammesso nei parametri")
+        out = {**items[0], **out}
+    if "anyOf" in out:
+        items = [item for item in out.pop("anyOf") if item != {"type": "null"}]
+        if len(items) != 1:
+            raise ValueError("le unioni di tipi non sono ammesse nei parametri")
+        out = {**items[0], **out}
+    if "oneOf" in out:
+        raise ValueError("oneOf non ammesso nei parametri")
+    out.pop("title", None)
+    return out
+
+
+def _assert_flat(node: Any) -> None:
+    if isinstance(node, list):
+        for item in node:
+            _assert_flat(item)
+    elif isinstance(node, dict):
+        for key, value in node.items():
+            if key in _COMBINATORS:
+                raise ValueError(f"lo schema non può contenere «{key}»")
+            if key == "properties" and isinstance(value, dict):
+                for sub in value.values():
+                    _assert_flat(sub)
+            else:
+                _assert_flat(value)
+
+
+def _quoted(names: Sequence[str]) -> str:
+    return ", ".join(f"«{n}»" for n in names)
+
 
 def tool_schema(operations: Sequence[Operation]) -> dict[str, Any]:
-    """Lo schema pubblicato: una forma per operazione, scelta dal valore di ``operazione``."""
-    variants = []
+    """Lo schema pubblicato: un oggetto piatto, ``operazione`` e l'unione dei parametri (tutti facoltativi)."""
+    merged: dict[str, dict[str, Any]] = {}
+    users: dict[str, list[str]] = {}
+    required_in: dict[str, list[str]] = {}
     for operation in operations:
-        schema = operation.params.model_json_schema()
-        properties = {"operazione": {"const": operation.name}, **schema.get("properties", {})}
-        variant: dict[str, Any] = {
-            "type": "object",
-            "properties": properties,
-            "required": ["operazione", *schema.get("required", [])],
-            "additionalProperties": False,
+        raw = operation.params.model_json_schema()
+        schema = _inline(raw, raw.get("$defs", {}))
+        for pname, prop in schema.get("properties", {}).items():
+            description = prop.pop("description", "")
+            prop.pop("default", None)
+            if pname in merged and merged[pname]["core"] != prop:
+                raise ValueError(f"il parametro «{pname}» ha tipi diversi in operazioni diverse")
+            entry = merged.setdefault(pname, {"core": prop, "description": ""})
+            entry["description"] = entry["description"] or description
+            users.setdefault(pname, []).append(operation.name)
+            if pname in schema.get("required", []):
+                required_in.setdefault(pname, []).append(operation.name)
+    properties: dict[str, Any] = {
+        "operazione": {
+            "type": "string", "enum": [o.name for o in operations],
+            "description": "L'operazione da eseguire.",
         }
-        if "$defs" in schema:
-            variant["$defs"] = schema["$defs"]
-        variants.append(variant)
-    return {"type": "object", "oneOf": variants, "required": ["operazione"]}
+    }
+    for pname, entry in merged.items():
+        text = f"(solo per {_quoted(users[pname])})"
+        if pname in required_in:
+            text += f" Obbligatorio per {_quoted(required_in[pname])}."
+        if entry["description"]:
+            text += f" {entry['description']}"
+        properties[pname] = {**entry["core"], "description": text}
+    schema = {"type": "object", "properties": properties, "required": ["operazione"],
+              "additionalProperties": False}
+    _assert_flat(schema)
+    return schema
 
 
 def tool_description(intro: str, operations: Sequence[Operation]) -> str:
@@ -125,9 +209,15 @@ def _check_definition(
 # --- validazione dei parametri --------------------------------------------------------------------------
 
 
+def _clean(value: object, limit: int) -> str:
+    """Una riga senza caratteri di controllo né di direzione, al massimo ``limit`` caratteri."""
+    text = "".join(ch if ch.isprintable() else (" " if ch.isspace() else "") for ch in str(value))
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
 def _short(value: object) -> str:
-    text = " ".join(str(value).split())
-    return text if len(text) <= _ECHO_MAX else text[:_ECHO_MAX] + "…"
+    return _clean(value, _ECHO_MAX)
 
 
 def _error(message: str) -> CallToolResult:
@@ -150,41 +240,48 @@ def _details(operation: Operation, exc: ValidationError) -> str:
         else:
             reason = "valore non ammesso"
             if err["type"] == "value_error":
-                reason = str(err.get("ctx", {}).get("error", reason))
+                cause = err.get("ctx", {}).get("error")
+                if isinstance(cause, ParamReason):  # solo i motivi fissi di params.py
+                    reason = _clean(cause, _ECHO_MAX * 5)
             details.append(D_INVALID.format(campo=campo, motivo=reason))
     return "; ".join(details[:_DETAILS_MAX])
 
 
-# --- registrazione --------------------------------------------------------------------------------------
+# --- registro e registrazione ---------------------------------------------------------------------------
 
 
-class _RawArguments(ArgModelBase):
-    """Gli argomenti grezzi: la validazione vera la fa il toolkit, operazione per operazione."""
-
-    model_config = ConfigDict(extra="allow")
-
-    def model_dump_one_level(self) -> dict[str, Any]:
-        return {"raw": dict(self.model_extra or {})}
+@dataclass(frozen=True)
+class _Entry:
+    tool: Tool
+    handler: Callable[[dict[str, Any]], Awaitable[CallToolResult]]
 
 
-def _publish_schema(server: MCPServer[Any], name: str, schema: dict[str, Any]) -> None:
-    """Unico accesso a un attributo privato di mcp (2.3): ``server._tool_manager``.
+class ToolRegistry:
+    """Le definizioni degli strumenti e i loro gestori: il server MCP pubblico (di basso livello) li serve."""
 
-    mcp 2.3 non ha un modo pubblico di dichiarare lo schema d'ingresso di uno strumento già registrato né
-    di farsi passare gli argomenti grezzi: lo schema si deriva dalla firma della funzione. Qui si sostituisce
-    lo schema pubblicato (``parameters``) e il modello degli argomenti (``fn_metadata``) dello strumento
-    appena registrato. ``test_listed_schema_is_one_of`` fallisce rumorosamente se un aggiornamento di mcp
-    cambia questo punto.
-    """
-    tool = server._tool_manager.get_tool(name)  # noqa: SLF001
-    if tool is None:
-        raise RuntimeError(f"strumento {name!r} non registrato")
-    tool.parameters = schema
-    tool.fn_metadata = FuncMetadata(arg_model=_RawArguments)
+    def __init__(self) -> None:
+        self._entries: dict[str, _Entry] = {}
+
+    def add(self, tool: Tool, handler: Callable[[dict[str, Any]], Awaitable[CallToolResult]]) -> None:
+        if tool.name in self._entries:
+            raise ValueError(f"strumento già registrato: {tool.name}")
+        self._entries[tool.name] = _Entry(tool, handler)
+
+    def names(self) -> list[str]:
+        return sorted(self._entries)
+
+    def list_tools(self) -> list[Tool]:
+        return [self._entries[name].tool for name in sorted(self._entries)]
+
+    async def call_tool(self, name: str, arguments: dict[str, Any] | None) -> CallToolResult:
+        entry = self._entries.get(name)
+        if entry is None:
+            return _error(E_TOOL.format(tool=_short(name)))
+        return await entry.handler(arguments or {})
 
 
 def add_source_tool(
-    server: MCPServer[Any],
+    registry: ToolRegistry,
     *,
     name: str,
     intro: str,
@@ -193,11 +290,14 @@ def add_source_tool(
     accepts_urls: bool,
     temi: Sequence[str],
 ) -> None:
-    """Registra su ``server`` lo strumento di una fonte."""
+    """Registra nel ``registry`` lo strumento di una fonte."""
     operations = list(operations)
     _check_definition(name, operations, libraries, accepts_urls, temi)
+    if name in registry.names():
+        raise ValueError(f"strumento già registrato: {name}")
     by_name = {o.name: o for o in operations}
     names = ", ".join(by_name)
+    schema = tool_schema(operations)
 
     async def handler(raw: dict[str, Any]) -> CallToolResult:
         requested = raw.get("operazione", "")
@@ -213,7 +313,9 @@ def add_source_tool(
         try:
             result = await operation.run(params)
         except ToolError as exc:
-            return _error(str(exc))
+            return _error(_clean(exc, _TOOL_ERROR_MAX))
+        except UnsafeAddress:
+            return _error(E_INTERNAL_ADDRESS)
         except Exception as exc:
             # Solo strumento, operazione e tipo: mai il testo dell'eccezione né gli argomenti.
             log.warning("Fonte non raggiungibile: strumento=%s operazione=%s errore=%s",
@@ -222,15 +324,16 @@ def add_source_tool(
         if not isinstance(result, dict) or not result.get("source_label"):
             raise RuntimeError(f"{name}.{operation.name}: il risultato non ha «source_label»")
         text = json.dumps(result, ensure_ascii=False, default=str)
-        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=result)
+        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=json.loads(text))
 
-    async def registered(**raw: Any) -> CallToolResult:
-        return await handler(raw["raw"])
-
-    server.add_tool(
-        registered,
-        name=name,
-        description=tool_description(intro, operations),
-        meta={"source": name, "libraries": list(libraries), "accepts_urls": accepts_urls, "temi": list(temi)},
+    registry.add(
+        Tool(
+            name=name,
+            description=tool_description(intro, operations),
+            input_schema=schema,
+            annotations=ToolAnnotations(read_only_hint=True, open_world_hint=True),
+            _meta={"source": name, "libraries": list(libraries), "accepts_urls": accepts_urls,
+                   "temi": list(temi)},
+        ),
+        handler,
     )
-    _publish_schema(server, name, tool_schema(operations))

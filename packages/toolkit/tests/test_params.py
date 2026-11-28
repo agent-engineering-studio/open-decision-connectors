@@ -87,3 +87,23 @@ def test_limit():
 def test_limit_rejects_inconsistent_definition():
     with pytest.raises(ValueError):
         Limit(10, 11)
+
+
+R_INTERNAL = "l'indirizzo non può puntare a una rete interna"
+
+
+@pytest.mark.parametrize("bad", [
+    "http://127.0.0.1:8000/mcp", "http://localhost/", "http://api.localhost/", "http://[::1]/",
+    "http://169.254.169.254/latest/meta-data", "http://10.0.0.5/", "http://172.16.3.4/", "http://192.168.1.1/",
+    "http://0x7f.1/", "http://2130706433/", "http://017700000001/", "http://127.1/", "http://0.0.0.0/",
+    "http://[fd00::1]/", "http://[fe80::1]/", "http://[::ffff:127.0.0.1]/", "http://224.0.0.1/",
+    "http://240.0.0.1/", "http://100.64.0.1/", "http://redis/", "http://db.internal/", "http://stampante.local/",
+    "http://localhost./",
+])
+def test_public_url_refuses_internal_hosts(bad):
+    assert reason(PublicUrl, bad) == R_INTERNAL
+
+
+def test_public_url_accepts_public_addresses():
+    assert ok(PublicUrl, "https://8.8.8.8/x") == "https://8.8.8.8/x"
+    assert ok(PublicUrl, "https://[2606:4700:4700::1111]/") == "https://[2606:4700:4700::1111]/"

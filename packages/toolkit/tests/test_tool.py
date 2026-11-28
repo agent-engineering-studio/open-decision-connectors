@@ -1,12 +1,13 @@
+import enum
+import json
 import logging
 from typing import Any
 
+from datetime import date
+
 import httpx
 import pytest
-from mcp import Client
-from mcp.server.mcpserver import MCPServer
-from mcp.server.mcpserver.exceptions import UnexpectedToolError
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from od_connectors_toolkit import (
     MAX_OPERATIONS,
@@ -16,6 +17,7 @@ from od_connectors_toolkit import (
     Operation,
     PublicUrl,
     Testo,
+    ToolRegistry,
     add_source_tool,
     source_fields,
     tool_description,
@@ -86,10 +88,10 @@ DEFAULTS: dict[str, Any] = dict(
 )
 
 
-def build(**over: Any) -> MCPServer:
-    server = MCPServer("test")
-    add_source_tool(server, **{**DEFAULTS, **over})
-    return server
+def build(**over: Any) -> ToolRegistry:
+    registry = ToolRegistry()
+    add_source_tool(registry, **{**DEFAULTS, **over})
+    return registry
 
 
 @pytest.fixture(autouse=True)
@@ -97,27 +99,136 @@ def _clear_calls():
     calls.clear()
 
 
-async def call(server: MCPServer, args: dict[str, Any], name: str = "prova"):
-    async with Client(server) as client:
-        return await client.call_tool(name, args)
+async def call(registry: ToolRegistry, args: dict[str, Any], name: str = "prova"):
+    return await registry.call_tool(name, args)
 
 
-async def test_listed_schema_is_one_of():
-    """Guardia dell'unico accesso a un attributo privato di mcp (vedi ``_publish_schema``)."""
-    tool = (await build().list_tools())[0]
-    assert tool.input_schema["type"] == "object"
-    assert tool.input_schema["required"] == ["operazione"]
-    assert [v["properties"]["operazione"]["const"] for v in tool.input_schema["oneOf"]] == [
-        "cerca", "dettaglio", "numero"]
-    assert all(v["additionalProperties"] is False for v in tool.input_schema["oneOf"])
-    assert tool.input_schema == tool_schema(OPS)
+FORBIDDEN = {"oneOf", "anyOf", "allOf", "$ref", "$defs", "definitions"}
 
 
-def test_schema_shape_per_operation():
-    cerca = tool_schema(OPS)["oneOf"][0]
-    assert cerca["required"] == ["operazione", "testo"]
-    assert set(cerca["properties"]) == {"operazione", "testo", "limit"}
-    assert cerca["properties"]["limit"]["maximum"] == 20
+def keywords(node: Any) -> set[str]:
+    found: set[str] = set()
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "properties" and isinstance(value, dict):
+                for sub in value.values():
+                    found |= keywords(sub)
+            else:
+                found.add(key)
+                found |= keywords(value)
+    elif isinstance(node, list):
+        for item in node:
+            found |= keywords(item)
+    return found
+
+
+def test_listed_schema_is_flat():
+    [tool] = build().list_tools()
+    schema = tool.input_schema
+    assert schema == tool_schema(OPS)
+    assert schema["type"] == "object" and schema["required"] == ["operazione"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["operazione"]["enum"] == ["cerca", "dettaglio", "numero"]
+    assert not keywords(schema) & FORBIDDEN
+
+
+def test_schema_unions_parameters_all_optional():
+    properties = tool_schema(OPS)["properties"]
+    assert set(properties) == {"operazione", "testo", "limit", "id", "cod_comune"}
+    assert properties["testo"]["description"].startswith("(solo per «cerca»)")
+    assert properties["id"]["description"].startswith("(solo per «dettaglio»)")
+    assert properties["limit"]["maximum"] == 20 and "default" not in properties["limit"]
+    assert tool_schema(OPS)["required"] == ["operazione"]
+
+
+class Colore(enum.Enum):
+    rosso = "rosso"
+    blu = "blu"
+
+
+class Punto(BaseModel):
+    x: int
+    y: int
+
+
+class Complessa(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    colore: Colore
+    punto: Punto
+    facoltativo: str | None = None
+    altri: list[Punto] = []
+
+
+def test_enums_and_nested_models_are_inlined_and_valid():
+    schema = tool_schema([op("complessa", Complessa)])
+    assert not keywords(schema) & FORBIDDEN
+    props = schema["properties"]
+    assert props["colore"]["enum"] == ["rosso", "blu"]
+    assert props["punto"]["properties"]["x"]["type"] == "integer"
+    assert props["facoltativo"]["type"] == "string"
+    assert props["altri"]["items"]["properties"]["y"]["type"] == "integer"
+    jsonschema = pytest.importorskip("jsonschema")
+    jsonschema.Draft202012Validator.check_schema(schema)
+    jsonschema.validate({"operazione": "complessa", "colore": "blu", "punto": {"x": 1, "y": 2}}, schema)
+
+
+class ConLimitDiverso(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    limit: Limit(50, 10)
+
+
+class IdNumerico(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    id: int
+
+
+def test_same_parameter_with_different_types_is_refused():
+    with pytest.raises(ValueError, match="«id»"):
+        build(operations=[op("uno", Dettaglio), op("due", IdNumerico)])
+
+
+def test_same_parameter_with_the_same_type_is_shared():
+    props = tool_schema([op("uno", Dettaglio), op("due", Dettaglio)])["properties"]
+    assert props["id"]["description"].startswith("(solo per «uno», «due»)")
+    assert props["id"]["description"].count("Obbligatorio per «uno», «due»") == 1
+
+
+class Ricorsiva(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    albero: "Nodo"
+
+
+class Nodo(BaseModel):
+    figli: list["Nodo"] = []
+
+
+class Unione(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    x: int | str
+
+
+@pytest.mark.parametrize("model", [Ricorsiva, Unione])
+def test_unrepresentable_parameters_are_refused(model):
+    Ricorsiva.model_rebuild()
+    with pytest.raises(ValueError):
+        tool_schema([op("cerca", model)])
+
+
+def test_duplicate_tool_name_is_refused():
+    registry = build()
+    with pytest.raises(ValueError, match="prova"):
+        add_source_tool(registry, **DEFAULTS)
+    assert len(registry.list_tools()) == 1
+
+
+def test_annotations_are_read_only_open_world():
+    [tool] = build().list_tools()
+    assert tool.annotations.read_only_hint is True and tool.annotations.open_world_hint is True
+
+
+async def test_unknown_tool():
+    result = await call(build(), {}, name="altro")
+    assert result.is_error and result.content[0].text == "Strumento sconosciuto: «altro»."
 
 
 def test_description_lists_operations():
@@ -126,7 +237,7 @@ def test_description_lists_operations():
 
 
 async def test_meta():
-    tool = (await build().list_tools())[0]
+    tool = build().list_tools()[0]
     assert tool.meta == {
         "source": "prova", "libraries": ["opendata-prova"], "accepts_urls": False, "temi": ["servizi"]}
     assert tool.description == tool_description("Fonte di prova.", OPS)
@@ -195,15 +306,46 @@ async def test_source_failure_is_a_fixed_message(caplog):
     assert "prova" in caplog.text and "cerca" in caplog.text
 
 
-async def test_tool_error_passes_through_unchanged():
+async def test_tool_error_passes_through_cleaned_and_capped():
     from mcp.server.mcpserver.exceptions import ToolError
 
     async def refuse(params):
         raise ToolError("Nessun risultato per questo codice.")
 
+    async def hostile(params):
+        raise ToolError("ok\u202e\x00\ninvertito " + "z" * 5000)
+
     server = build(operations=[op("cerca", Cerca, "Cerca.", run=refuse)])
     result = await call(server, {"operazione": "cerca", "testo": "x"})
     assert result.is_error and result.content[0].text == "Nessun risultato per questo codice."
+    server = build(operations=[op("cerca", Cerca, "Cerca.", run=hostile)])
+    text = (await call(server, {"operazione": "cerca", "testo": "x"})).content[0].text
+    assert text.startswith("ok invertito z") and len(text) <= 301
+    assert "\u202e" not in text and "\x00" not in text and "\n" not in text
+
+
+async def test_control_and_bidi_characters_are_stripped_from_echoed_names():
+    result = await call(build(), {"operazione": "ca\u202ecer\x00ca"})
+    assert result.content[0].text.startswith("Operazione sconosciuta: «cacerca».")
+    result = await call(build(), {"operazione": "dettaglio", "id": "1", "ca\u202e\x1bmpo": 1})
+    assert "«campo» non è previsto" in result.content[0].text
+
+
+class ConValidatoreEsterno(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chiave: str
+
+    @field_validator("chiave")
+    @classmethod
+    def _check(cls, value: str) -> str:
+        raise ValueError(f"valore interno {value} http://u:p@10.0.0.1/")
+
+
+async def test_foreign_validator_text_is_never_echoed():
+    server = build(operations=[op("cerca", ConValidatoreEsterno)])
+    result = await call(server, {"operazione": "cerca", "chiave": "SECRETVALUE"})
+    assert result.content[0].text == (
+        "Parametri non validi per l'operazione «cerca»: «chiave» non è valido: valore non ammesso.")
 
 
 @pytest.mark.parametrize("bad", [
@@ -234,6 +376,13 @@ def test_url_parameters_need_accepts_urls():
 
 async def test_result_without_source_label_is_a_bug():
     server = build(operations=[op("cerca", Cerca, "Cerca.", run=make_run("cerca", {"n": 1}))])
-    with pytest.raises(UnexpectedToolError) as info:
+    with pytest.raises(RuntimeError, match="source_label"):
         await server.call_tool("prova", {"operazione": "cerca", "testo": "x"})
-    assert isinstance(info.value.__cause__, RuntimeError)
+
+
+async def test_structured_content_equals_the_text():
+    server = build(operations=[op("cerca", Cerca, "Cerca.", run=make_run("cerca", {
+        1: "uno", "source_label": "P", "d": date(2026, 11, 1)}))])
+    result = await call(server, {"operazione": "cerca", "testo": "x"})
+    assert result.structured_content == json.loads(result.content[0].text)
+    assert result.structured_content["1"] == "uno" and result.structured_content["d"] == "2026-11-01"

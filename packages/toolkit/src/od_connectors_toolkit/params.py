@@ -1,7 +1,8 @@
 """Tipi dei parametri, ciascuno col proprio motivo d'errore (in italiano).
 
-Il motivo è il testo di un ``ValueError`` sollevato dal validatore: il toolkit lo legge e lo riporta
-nel messaggio D_INVALID. Un valore di tipo sbagliato (un numero al posto di un testo, ...) dà lo stesso motivo.
+Il motivo è il testo di un ``ParamReason`` sollevato dal validatore: il toolkit riporta nel messaggio D_INVALID
+solo questo (testo fisso, mai il valore ricevuto); qualunque altro ``ValueError`` diventa «valore non ammesso».
+Un valore di tipo sbagliato (un numero al posto di un testo, ...) dà lo stesso motivo.
 """
 
 from __future__ import annotations
@@ -13,7 +14,15 @@ from urllib.parse import urlsplit
 
 from pydantic import BeforeValidator, Field
 
-__all__ = ["CodComune", "CodiceIstat", "Lat", "Lon", "PublicUrl", "Testo", "Limit"]
+from od_connectors_toolkit.net import is_internal_host
+
+__all__ = ["ParamReason", "CodComune", "CodiceIstat", "Lat", "Lon", "PublicUrl", "Testo", "Limit"]
+
+
+
+class ParamReason(ValueError):
+    """L'unico errore di validazione il cui testo può comparire nei messaggi: un motivo fisso, scritto qui."""
+
 
 _COD_COMUNE = re.compile(r"^\d{6}$")
 _CODICE_ISTAT = re.compile(r"^\d{2}$|^\d{3}$|^\d{6}$")
@@ -21,7 +30,7 @@ _CODICE_ISTAT = re.compile(r"^\d{2}$|^\d{3}$|^\d{6}$")
 
 def _stripped(value: Any, reason: str) -> str:
     if not isinstance(value, str):
-        raise ValueError(reason)
+        raise ParamReason(reason)
     return value.strip()
 
 
@@ -29,7 +38,7 @@ def _cod_comune(value: Any) -> str:
     reason = "serve il codice ISTAT del comune (6 cifre)"
     text = _stripped(value, reason)
     if not _COD_COMUNE.fullmatch(text):
-        raise ValueError(reason)
+        raise ParamReason(reason)
     return text
 
 
@@ -37,15 +46,15 @@ def _codice_istat(value: Any) -> str:
     reason = "serve un codice ISTAT di regione (2 cifre), provincia (3) o comune (6)"
     text = _stripped(value, reason)
     if not _CODICE_ISTAT.fullmatch(text):
-        raise ValueError(reason)
+        raise ParamReason(reason)
     return text
 
 
 def _number(value: Any, low: float, high: float, reason: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(reason)
+        raise ParamReason(reason)
     if not math.isfinite(value) or not low <= value <= high:
-        raise ValueError(reason)
+        raise ParamReason(reason)
     return float(value)
 
 
@@ -61,15 +70,17 @@ def _public_url(value: Any) -> str:
     reason = "serve un indirizzo http(s) assoluto senza credenziali"
     text = _stripped(value, reason)
     if len(text) > 2048 or any(c.isspace() or ord(c) < 32 for c in text):
-        raise ValueError(reason)
+        raise ParamReason(reason)
     try:
         parts = urlsplit(text)
         host = parts.hostname
         parts.port  # noqa: B018 - una porta non numerica solleva ValueError
     except ValueError:
-        raise ValueError(reason) from None
+        raise ParamReason(reason) from None
     if parts.scheme not in ("http", "https") or not host or parts.username or parts.password:
-        raise ValueError(reason)
+        raise ParamReason(reason)
+    if is_internal_host(host):
+        raise ParamReason("l'indirizzo non può puntare a una rete interna")
     return text
 
 
@@ -77,7 +88,7 @@ def _testo(value: Any) -> str:
     reason = "serve un testo da 1 a 500 caratteri"
     text = _stripped(value, reason)
     if not 1 <= len(text) <= 500:
-        raise ValueError(reason)
+        raise ParamReason(reason)
     return text
 
 
@@ -99,7 +110,7 @@ def Limit(maximum: int, default: int) -> Any:  # noqa: N802 - si usa come un tip
 
     def check(value: Any) -> int:
         if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
-            raise ValueError(reason)
+            raise ParamReason(reason)
         return value
 
     return Annotated[int, Field(ge=1, le=maximum, default=default), BeforeValidator(check)]

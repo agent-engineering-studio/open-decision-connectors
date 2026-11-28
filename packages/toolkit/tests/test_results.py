@@ -32,3 +32,13 @@ def test_non_http_urls_become_none(url):
 
 def test_defaults_are_none():
     assert source_fields("L") == {"source_label": "L", "source_url": None, "measured_at": None}
+
+
+@pytest.mark.parametrize("url", ["https://u:p@e.it/x", "https://user@e.it/"])
+def test_urls_with_credentials_become_none(url):
+    assert source_fields("L", url)["source_url"] is None
+
+
+@pytest.mark.parametrize("bad", ["ieri", "2026-13-01", "01/11/2026", ""])
+def test_invalid_measured_at_becomes_none(bad):
+    assert source_fields("L", None, bad)["measured_at"] is None
