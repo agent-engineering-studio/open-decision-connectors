@@ -13,6 +13,11 @@ dicono fonte, librerie, se accetta indirizzi (`accepts_urls`) e il tema.
 | `opencoesione` | `cerca`, `dettaglio`, `totali` | opendata-opencoesione | no | investimenti |
 | `openpnrr` | `cerca`, `dettaglio` | opendata-openpnrr | no | investimenti |
 | `osm` | `cerca`, `dettaglio`, `profilo` | opendata-osm | no | territorio |
+| `census` | `indicatori` | opendata-census | no | popolazione |
+| `mef` | `redditi` | opendata-mef | no | finanza-pubblica |
+| `miur` | `scuole` | opendata-miur | no | servizi |
+| `salute` | `farmacie` | opendata-salute | no | servizi |
+| `wikidata` | `comune` | opendata-wikidata | no | popolazione |
 
 ## cataloghi
 `piattaforma` è `ckan`, `opendatasoft` o `socrata`; `portale` (facoltativo) è l'indirizzo del portale, altrimenti
@@ -46,6 +51,28 @@ dall'ultima rilevazione di ogni centro). Il primo uso scarica i CSV in un mirror
 ## osm
 `cerca(testo, limit 1-10)`, `dettaglio(osm_type node|way|relation, osm_id)`, `profilo(lat, lon, tipo
 commerciale|turistico|trasporti, raggio_m 100-5000, predefinito 1500)`: conteggi dei punti d'interesse attorno al punto.
+
+## census
+`indicatori(cod_comune, tema casa|istruzione|lavoro|welfare)`: indicatori del censimento 2011 (8milaCensus, ISTAT).
+
+## mef
+`redditi(cod_comune, anno? 2000-2100)`: contribuenti, reddito imponibile medio e quota nelle fasce basse e alte
+(IRPEF, Dipartimento delle Finanze); senza anno, il più recente pubblicato.
+
+## miur
+`scuole(cod_comune)`: plessi statali e paritarie per ordine di scuola (anagrafe del Ministero dell'Istruzione).
+
+## salute
+`farmacie(cod_comune)`: farmacie attive, in totale e per tipologia (Ministero della Salute).
+
+## wikidata
+`comune(cod_comune)`: popolazione, superficie e sito da Wikidata (CC0). Nella query SPARQL entra solo il codice a
+6 cifre già validato. `{"trovato": false}` vale sia per «non c'è» sia per un errore della fonte (la libreria non li
+distingue).
+
+Per `census`, `mef`, `miur`, `salute` e `wikidata` il codice del comune deve essere di 6 cifre, gli indirizzi sono
+fissi (li sceglie l'operatore) e le librerie scaricano con un client proprio, senza il tetto sul corpo delle
+risposte (non accettano un client iniettato); il rischio è limitato perché l'indirizzo non lo sceglie chi chiama.
 
 ## Difese di rete
 Gli strumenti con `accepts_urls` fanno ogni richiesta (redirect compresi) con `safe_client` del toolkit, che rifiuta
