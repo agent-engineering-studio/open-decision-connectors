@@ -6,13 +6,15 @@ L'indirizzo dell'ISTAT è fisso (lo sceglie l'operatore con ``ISTAT_SDMX_BASE_UR
 from __future__ import annotations
 
 import re
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Annotated, Any
 from urllib.parse import quote
 
 import httpx
 from mcp.server.mcpserver.exceptions import ToolError
 from od_connectors_toolkit import (
+    CappedClient,
     Limit,
     Operation,
     ParamReason,
@@ -91,6 +93,21 @@ class Dati(_Params):
     ultimi: Ultimi | None = Field(None, description="Solo le ultime N osservazioni per serie (1-20).")
 
 
+@asynccontextmanager
+async def _sdmx() -> AsyncIterator[SdmxClient]:
+    """Il client SDMX con il corpo di ogni risposta, redirect compresi, fermo al tetto del toolkit.
+
+    Il client HTTP è quello della libreria (con la sua verifica TLS, che lo strumento non cambia): l'indirizzo
+    dell'ISTAT lo sceglie l'operatore, quindi non serve ``safe_client``.
+    """
+    http = SdmxClient.new_http_client()
+    try:
+        async with SdmxClient(client=CappedClient(http)) as client:
+            yield client
+    finally:
+        await http.aclose()
+
+
 def _base() -> str:
     return _normalize_base(None)
 
@@ -136,7 +153,7 @@ def _dimensions(payload: Any) -> list[dict[str, Any]] | None:
 async def _cerca(params: BaseModel) -> dict[str, Any]:
     p: Cerca = params  # type: ignore[assignment]
     try:
-        async with SdmxClient() as c:
+        async with _sdmx() as c:
             payload = await c.get_json(f"dataflow/{AGENCY}")
     except SdmxError:
         raise ToolError(E_SOURCE) from None
@@ -153,7 +170,7 @@ async def _cerca(params: BaseModel) -> dict[str, Any]:
 async def _dettaglio(params: BaseModel) -> dict[str, Any]:
     p: Dettaglio = params  # type: ignore[assignment]
     try:
-        async with SdmxClient() as c:
+        async with _sdmx() as c:
             payload = await c.get_json(f"dataflow/{df_ref(AGENCY, p.dataflow_id, 'latest')}")
             flows = _dataflows(payload)
             try:  # le dimensioni sono un di più: senza, la scheda resta valida
@@ -181,7 +198,7 @@ async def _dati(params: BaseModel) -> dict[str, Any]:
         query["lastNObservations"] = p.ultimi
     path = data_path(p.dataflow_id, p.chiave)
     try:
-        async with SdmxClient() as c:
+        async with _sdmx() as c:
             csv = await c.get_csv(path, params=query)
     except SdmxError:
         raise ToolError(E_SOURCE) from None

@@ -240,3 +240,8 @@ async def test_cataloghi_never_uses_a_bare_httpx_client(httpx_mock, calls, regis
     assert result.is_error
     assert text(result) == "L'indirizzo non può puntare a una rete interna."
     assert not httpx_mock.get_requests()
+
+
+def test_description_documents_the_search_limit(registry):
+    (tool,) = registry.list_tools()
+    assert "- cerca: Cerca dataset per testo in un portale (al massimo 20 risultati)." in tool.description

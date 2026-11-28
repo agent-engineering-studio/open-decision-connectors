@@ -51,3 +51,8 @@ commerciale|turistico|trasporti, raggio_m 100-5000, predefinito 1500)`: conteggi
 Gli strumenti con `accepts_urls` fanno ogni richiesta (redirect compresi) con `safe_client` del toolkit, che rifiuta
 le reti interne, e leggono il corpo con `CappedClient`/`read_capped`: oltre 5 MiB (dopo la decompressione) la lettura
 si ferma con un errore in italiano. L'unica eccezione è la ricerca di `web`, che parla col SearXNG dell'operatore.
+
+I salti di redirect si seguono a mano e il loro corpo non si legge mai: solo la risposta finale viene letta, col
+tetto. Anche `istat` legge dal client con tetto; la verifica TLS dell'ISTAT è accesa e la disattiva solo
+l'operatore con `ISTAT_VERIFY_SSL=false`. La cache su disco dell'elenco dei dataflow sta in
+`~/.cache/opendata-sdmx` (si cambia con `SDMX_PERSISTENT_CACHE_DIR`, vuoto per disattivarla).

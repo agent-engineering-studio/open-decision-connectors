@@ -331,7 +331,8 @@ def register_tools(registry: ToolRegistry, stack: AsyncExitStack) -> None:
                "scheda e le righe. «piattaforma» dice il tipo di portale; «portale» è il suo indirizzo "
                "(se manca, quello predefinito)."),
         operations=[
-            Operation("cerca", "Cerca dataset per testo in un portale.", Cerca, _cerca),
+            Operation("cerca", "Cerca dataset per testo in un portale (al massimo 20 risultati).", Cerca,
+                      _cerca),
             Operation("dettaglio", "Scheda di un dataset: titolo, descrizione, risorse o colonne.", Dettaglio,
                       _dettaglio),
             Operation("righe", "Righe di un dataset, con ricerca testuale facoltativa.", Righe, _righe),

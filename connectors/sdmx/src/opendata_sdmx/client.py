@@ -8,7 +8,8 @@ Docs: https://github.com/ondata/guida-api-istat
 
 Known ISTAT server behaviours:
   - Rate limit: 5 queries/minute per IP; exceeding blocks access for 1-2 days.
-  - SSL certificate issues: verify=False is the recommended workaround.
+  - SSL: the certificate chain verifies today; verification is ON unless the operator opts out
+    explicitly with ISTAT_VERIFY_SSL=false.
   - Bug: endPeriod=N returns data up to N+1; use endPeriod=N-1 to get up to N.
   - Format selection via Accept header only (the `format` query param is NOT supported).
   - availableconstraint with Accept: application/json returns empty data {};
@@ -45,7 +46,13 @@ CACHE_MAXSIZE = int(os.getenv("ISTAT_CACHE_MAXSIZE", "512"))
 # slow, stable metadata listings (e.g. the full dataflow catalogue, which takes
 # ~20s to fetch from esploradati.istat.it but rarely changes). Set the dir to
 # empty string to disable persistence entirely.
-PERSISTENT_CACHE_DIR = os.getenv("SDMX_PERSISTENT_CACHE_DIR", "/var/cache/sdmx")
+def _default_cache_dir() -> str:
+    """``$XDG_CACHE_HOME/opendata-sdmx`` or ``~/.cache/opendata-sdmx``: never a system directory."""
+    root = os.getenv("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(root, "opendata-sdmx")
+
+
+PERSISTENT_CACHE_DIR = os.getenv("SDMX_PERSISTENT_CACHE_DIR", _default_cache_dir())
 PERSISTENT_CACHE_TTL = int(os.getenv("SDMX_PERSISTENT_CACHE_TTL_SECONDS", "86400"))  # 24h
 def _is_persistent_path(path: str) -> bool:
     """Decide whether `path` is worth caching to disk (L2).
@@ -56,8 +63,15 @@ def _is_persistent_path(path: str) -> bool:
     """
     p = path.strip("/")
     return p.startswith("dataflow/") and p.count("/") == 1
-# ISTAT has SSL certificate issues; set ISTAT_VERIFY_SSL=true to re-enable.
-VERIFY_SSL = os.getenv("ISTAT_VERIFY_SSL", "false").lower() not in {"0", "false", "no"}
+_FALSE_VALUES = {"0", "false", "no", "off"}
+
+
+def _verify_ssl(raw: str | None) -> bool:
+    """TLS verification is ON; only an explicit false-like value (0, false, no, off) turns it off."""
+    return raw is None or raw.strip().lower() not in _FALSE_VALUES
+
+
+VERIFY_SSL = _verify_ssl(os.getenv("ISTAT_VERIFY_SSL"))
 
 # Circuit breaker per endpoint: esploradati.istat.it può APPENDERE le richieste
 # fino al timeout (120s) quando l'IP è rate-limitato (documentato sopra: oltre
@@ -102,24 +116,34 @@ class SdmxClient:
     # Circuit breaker per base_url: {base: (transport_failures, open_until_ts)}.
     _circuit: dict[str, tuple[int, float]] = {}
 
-    def __init__(self, timeout: float = DEFAULT_TIMEOUT, base_url: str | None = None) -> None:
+    def __init__(self, timeout: float = DEFAULT_TIMEOUT, base_url: str | None = None, client: Any = None) -> None:
         self._timeout = timeout
         self._base = _normalize_base(base_url)
-        self._client: httpx.AsyncClient | None = None
+        self._client: Any = None
+        self._provided = client  # solo per chi costruisce il client (mai da argomenti dello strumento)
 
-    async def __aenter__(self) -> "SdmxClient":
-        self._client = httpx.AsyncClient(
-            base_url=self._base,
-            timeout=self._timeout,
+    @staticmethod
+    def new_http_client(timeout: float = DEFAULT_TIMEOUT) -> httpx.AsyncClient:
+        """Il client HTTP della libreria (verifica TLS secondo ``ISTAT_VERIFY_SSL``, acceso se non indicato)."""
+        return httpx.AsyncClient(
+            timeout=timeout,
             headers={"User-Agent": USER_AGENT},
             follow_redirects=True,
+            max_redirects=3,
             verify=VERIFY_SSL,
         )
+
+    async def __aenter__(self) -> "SdmxClient":
+        if self._provided is not None:
+            self._client = self._provided
+            return self
+        self._client = self.new_http_client(self._timeout)
         return self
 
     async def __aexit__(self, *exc: object) -> None:
         if self._client is not None:
-            await self._client.aclose()
+            if self._provided is None:  # un client passato da fuori lo chiude chi l'ha creato
+                await self._client.aclose()
             self._client = None
 
     # ────────────────────────────── core HTTP ──────────────────────────────
@@ -153,11 +177,11 @@ class SdmxClient:
         if self._client is None:
             raise RuntimeError("SdmxClient must be used as an async context manager")
         self._circuit_check()
-        url = str(self._client.base_url).rstrip("/") + "/" + path.lstrip("/")
+        url = self._base + "/" + path.lstrip("/")
         log.debug("SDMX GET %s params=%s", url, params)
         try:
             resp = await self._client.get(
-                path,
+                url,
                 headers={"Accept": accept},
                 params=params,
             )

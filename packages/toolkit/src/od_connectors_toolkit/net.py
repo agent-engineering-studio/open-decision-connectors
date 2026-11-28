@@ -252,12 +252,47 @@ class CappedClient:
         return await self._send("POST", url, **kwargs)
 
     async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
-        async with self._inner.stream(method, url, **kwargs) as response:
-            content = await read_capped(response, self._limit)
-            skip = {"content-encoding", "content-length", "transfer-encoding"}
-            headers = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in skip]
-            return httpx.Response(response.status_code, headers=headers, content=content,
-                                  request=response.request)
+        """Una richiesta con i salti di redirect seguiti a mano: nessun corpo, nemmeno quello di un redirect,
+        viene letto senza tetto (httpx, da solo, legge per intero i corpi dei salti intermedi)."""
+        request = self._inner.build_request(method, url, **kwargs)
+        follow = self._inner.follow_redirects
+        hops = 0
+        while True:
+            response = await self._inner.send(request, stream=True, follow_redirects=False)
+            try:
+                location = response.headers.get("location")
+                if not (follow and response.is_redirect and location):
+                    content = await read_capped(response, self._limit)
+                    skip = {"content-encoding", "content-length", "transfer-encoding"}
+                    headers = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in skip]
+                    return httpx.Response(response.status_code, headers=headers, content=content,
+                                          request=response.request)
+                if hops >= self._inner.max_redirects:
+                    raise httpx.TooManyRedirects(
+                        f"Troppi redirect (oltre {self._inner.max_redirects}).", request=request)
+                target = request.url.join(location)
+                request = self._redirected(request, response.status_code, target)
+                hops += 1
+            finally:
+                await response.aclose()  # il corpo di un salto non si legge: la connessione si chiude
+
+    @staticmethod
+    def _redirected(request: httpx.Request, status: int, target: httpx.URL) -> httpx.Request:
+        """La richiesta del salto successivo: come httpx (301/302/303 diventano GET), senza credenziali tra host."""
+        method = request.method
+        keep_body = status in (307, 308)
+        if not keep_body and method != "HEAD":
+            method = "GET"
+        headers = httpx.Headers(request.headers)
+        headers.pop("host", None)
+        if not keep_body or method == "GET":
+            for name in ("content-length", "content-type", "transfer-encoding"):
+                headers.pop(name, None)
+        if (request.url.scheme, request.url.host, request.url.port) != (target.scheme, target.host, target.port):
+            headers.pop("authorization", None)
+            headers.pop("cookie", None)
+        content = request.content if keep_body and method != "GET" else None
+        return httpx.Request(method, target, headers=headers, content=content)
 
     async def aclose(self) -> None:
         await self._inner.aclose()
