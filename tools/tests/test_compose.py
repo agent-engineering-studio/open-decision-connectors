@@ -46,3 +46,7 @@ def test_compose_uses_the_published_image():
     version = tomllib.loads((ROOT / "server" / "pyproject.toml").read_text())["project"]["version"]
     assert SERVICE["image"] == f"${{OD_CONNECTORS_IMAGE:-ghcr.io/agent-engineering-studio/od-connectors:{version}}}"
     assert SERVICE["build"] == "."
+
+
+def test_compose_does_not_replace_a_local_build_with_a_pull():
+    assert SERVICE["pull_policy"] == "missing" and SERVICE["build"] == "."

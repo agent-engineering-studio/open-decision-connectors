@@ -1,6 +1,9 @@
-# Pubblica l'immagine su GHCR, e solo da un tag `od-connectors-v<versione>` (o da un avvio manuale su un tag che
-# esiste già): mai da un ramo né da una pull request. La versione del tag deve essere quella di
-# `server/pyproject.toml`. Etichette: `<versione>` e `sha-<corto>`, nessun `latest`.
+# Pubblica l'immagine su GHCR, e solo da un tag `od-connectors-v<versione>`: o con il push del tag, o con un avvio
+# manuale SUL TAG STESSO (`gh workflow run image.yml --ref od-connectors-v<versione>`): mai da un ramo né da una pull
+# request. In entrambi i casi il commit del workflow, quello del codice, l'etichetta `sha-` e la provenienza sono
+# quelli del tag. La versione del tag deve essere quella di `server/pyproject.toml`. Etichette: `<versione>` e
+# `sha-<corto>`, nessun `latest`.
+# I tag `od-connectors-v*` sono già protetti dalla regola dei tag `*-v*` del repository.
 # La prima volta il pacchetto GHCR va reso pubblico a mano (le impostazioni del pacchetto non si cambiano da qui).
 # Non è stato mai eseguito: nessun tag è stato creato.
 # Le azioni sono fissate allo SHA completo del commit; il commento dice la versione.
@@ -10,50 +13,69 @@ on:
   push:
     tags: ["od-connectors-v*"]
   workflow_dispatch:
-    inputs:
-      tag:
-        description: "Tag già esistente da pubblicare (od-connectors-v<versione>)"
-        required: true
-        type: string
 
 permissions: {}
 
+# Due esecuzioni sullo stesso tag non si sovrappongono (una non ne annulla un'altra a metà spinta).
+concurrency:
+  group: image-${{ github.ref }}
+  cancel-in-progress: false
+
 env:
   IMAGE: ghcr.io/agent-engineering-studio/od-connectors
-  TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
-  publish:
-    if: github.event_name == 'push' || startsWith(inputs.tag, 'od-connectors-v')
+  # Controlli e test: sola lettura, nessuna cache (nemmeno quella scritta da ci.yml), nessuna credenziale di scrittura.
+  test:
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'od-connectors-v')
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
-      id-token: write
-      attestations: write
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Checkout del tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: refs/tags/${{ inputs.tag || github.ref_name }}
           persist-credentials: false
 
       - name: Il tag corrisponde alla versione di server/pyproject.toml
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
         run: |
           version="$(python3 -c "import tomllib; print(tomllib.load(open('server/pyproject.toml', 'rb'))['project']['version'])")"
           if [ "$TAG" != "od-connectors-v$version" ]; then
             echo "il tag $TAG non corrisponde alla versione $version di server/pyproject.toml" >&2
             exit 1
           fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
 
       - name: Install uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
           python-version: "3.11"
+          enable-cache: false
       - run: uv sync --locked --all-packages --all-extras --all-groups
       - name: Test con la rete bloccata
         run: make test-offline
+
+  publish:
+    needs: test
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'od-connectors-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.test.outputs.version }}
+    steps:
+      - name: Checkout del tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -95,9 +117,11 @@ jobs:
           subject-digest: ${{ steps.build.outputs.digest }}
           push-to-registry: true
 
-      - name: Avvia l'immagine spinta e controlla /healthz
+      - name: Avvia l'immagine spinta (per digest) e controlla /healthz
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          docker run -d --name odc "$IMAGE:$VERSION"
+          docker run -d --name odc "$IMAGE@$DIGEST"
           ok=
           for _ in $(seq 1 10); do
             if docker exec odc python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"; then

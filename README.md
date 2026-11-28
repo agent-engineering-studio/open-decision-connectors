@@ -57,6 +57,8 @@ rispondono alla stessa domanda (cerca un dataset, leggilo, leggine le righe) con
   fonte, con un messaggio in italiano (risultato MCP con `isError`).
 - Forma dei risultati: dove la fonte li dà, `source_label`, `source_url` e `measured_at` (data ISO).
 - Metadati nel `_meta` di ogni strumento (`tools/list`): `source`, `libraries`, `accepts_urls`, `temi`.
+- Immagine: `ghcr.io/agent-engineering-studio/od-connectors:<versione>` (vedi «Immagine»); `docker compose up --build`
+  la costruisce dai sorgenti e il server ascolta sulla porta 8080 della rete interna (nessuna porta pubblicata).
 - All'avvio ogni strumento registrato è controllato (metadati, schema, temi); se uno non è conforme il server non
   parte.
 
@@ -329,7 +331,7 @@ uv sync --all-packages --all-extras --all-groups
 make test          # i test di ogni progetto del workspace e di tools/
 make test-offline  # gli stessi, con la rete esterna bloccata (pytest-socket)
 make lint
-docker compose up  # richiede la rete «situation-room» (vedi sotto)
+docker compose up --build  # dai sorgenti locali; richiede la rete «situation-room» (vedi sotto)
 ```
 
 **La rete.** `compose.yaml` si aggancia a una rete esterna `situation-room`, che possiede il compose della
@@ -344,9 +346,13 @@ dell'immagine con un controllo di `/healthz`; non pubblica né spinge nulla (l'i
 
 L'immagine è `ghcr.io/agent-engineering-studio/od-connectors:<versione>` (e `:sha-<sha corto>`; non esiste `latest`),
 costruita dal `Dockerfile` della radice. Il workflow `.github/workflows/image.yml` la costruisce e la spinge **solo**
-con un tag Git `od-connectors-v<versione>`, dove `<versione>` è la `version` di `server/pyproject.toml` (oppure con un
-avvio manuale su un tag che esiste già): mai da un ramo né da una pull request. Prima di costruire controlla che il tag
-corrisponda alla versione ed esegue `make test-offline`; dopo la spinta avvia l'immagine e controlla `/healthz`.
+con un tag Git `od-connectors-v<versione>`, dove `<versione>` è la `version` di `server/pyproject.toml`: mai da un ramo
+né da una pull request. Un avvio manuale è ammesso solo sul tag stesso (`gh workflow run image.yml --ref
+od-connectors-v<versione>`: su un ramo il lavoro viene saltato), così workflow, codice, etichetta `sha-` e provenienza
+sono quelli del tag. Un lavoro a sola lettura, senza cache, controlla che il tag corrisponda alla versione ed esegue
+`make test-offline`; solo dopo parte la pubblicazione (l'unica con permessi di scrittura), che avvia l'immagine spinta,
+per digest, e controlla `/healthz`. I tag `od-connectors-v*` sono già protetti dalla regola dei tag `*-v*` del
+repository (crearli è riservato a chi ha il permesso).
 `release.yml` (PyPI) ignora questi tag, e `tools/release_target.py` li rifiuta.
 
 Per pubblicare, chi ha il permesso: aggiornare `version` in `server/pyproject.toml` (e il riferimento in
@@ -365,8 +371,9 @@ Provenienza (attestazione firmata, più provenienza e SBOM di BuildKit):
 gh attestation verify oci://ghcr.io/agent-engineering-studio/od-connectors:<versione> -R agent-engineering-studio/open-decision-connectors
 ```
 
-`compose.yaml` usa `${OD_CONNECTORS_IMAGE:-ghcr.io/agent-engineering-studio/od-connectors:0.1.0}`: `docker compose
-pull` scarica l'immagine pubblicata, `docker compose build` la costruisce dai sorgenti per lo sviluppo locale.
+`compose.yaml` usa `${OD_CONNECTORS_IMAGE:-ghcr.io/agent-engineering-studio/od-connectors:0.1.0}` con `pull_policy:
+missing`: `docker compose up --build` la costruisce dai sorgenti per lo sviluppo locale, `docker compose pull` scarica
+quella pubblicata, e un semplice `docker compose up` usa l'immagine già presente.
 
 ## Storia e licenze
 
