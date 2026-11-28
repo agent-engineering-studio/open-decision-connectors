@@ -12,6 +12,12 @@ dependencies = [
     "cachetools>=5.3.0",
 ]
 
+[project.optional-dependencies]
+tools = [
+    "od-connectors-toolkit",
+    "mcp>=2.3,<3",
+]
+
 [project.urls]
 Source = "https://github.com/agent-engineering-studio/open-decision-connectors/tree/main/connectors/bdap"
 Issues = "https://github.com/agent-engineering-studio/open-decision-connectors/issues"
@@ -26,10 +32,11 @@ dev = [
     "pytest-asyncio>=0.23",
     "pytest-httpx>=0.30",
     "ruff>=0.6",
+    "od-connectors-toolkit",
+    "mcp>=2.3,<3",
 ]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-addopts = "--ignore=tests/_from_opendata_ai"

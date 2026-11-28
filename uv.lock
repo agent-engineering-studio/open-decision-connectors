@@ -681,8 +681,16 @@ dependencies = [
     { name = "httpx" },
 ]
 
+[package.optional-dependencies]
+tools = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
+]
+
 [package.dev-dependencies]
 dev = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-httpx" },
@@ -693,10 +701,15 @@ dev = [
 requires-dist = [
     { name = "cachetools", specifier = ">=5.3.0" },
     { name = "httpx", specifier = ">=0.27.0" },
+    { name = "mcp", marker = "extra == 'tools'", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", marker = "extra == 'tools'", editable = "packages/toolkit" },
 ]
+provides-extras = ["tools"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", editable = "packages/toolkit" },
     { name = "pytest", specifier = ">=8.2" },
     { name = "pytest-asyncio", specifier = ">=0.23" },
     { name = "pytest-httpx", specifier = ">=0.30" },
@@ -742,8 +755,16 @@ dependencies = [
     { name = "httpx" },
 ]
 
+[package.optional-dependencies]
+tools = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
+]
+
 [package.dev-dependencies]
 dev = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-httpx" },
@@ -751,10 +772,17 @@ dev = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "httpx", specifier = ">=0.27.0" }]
+requires-dist = [
+    { name = "httpx", specifier = ">=0.27.0" },
+    { name = "mcp", marker = "extra == 'tools'", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", marker = "extra == 'tools'", editable = "packages/toolkit" },
+]
+provides-extras = ["tools"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", editable = "packages/toolkit" },
     { name = "pytest", specifier = ">=8.2" },
     { name = "pytest-asyncio", specifier = ">=0.23" },
     { name = "pytest-httpx", specifier = ">=0.30" },
@@ -943,8 +971,16 @@ dependencies = [
     { name = "pydantic" },
 ]
 
+[package.optional-dependencies]
+tools = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
+]
+
 [package.dev-dependencies]
 dev = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-httpx" },
@@ -955,11 +991,16 @@ dev = [
 requires-dist = [
     { name = "cachetools", specifier = ">=5.3.0" },
     { name = "httpx", specifier = ">=0.27.0" },
+    { name = "mcp", marker = "extra == 'tools'", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", marker = "extra == 'tools'", editable = "packages/toolkit" },
     { name = "pydantic", specifier = ">=2.7.0" },
 ]
+provides-extras = ["tools"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", editable = "packages/toolkit" },
     { name = "pytest", specifier = ">=8.2" },
     { name = "pytest-asyncio", specifier = ">=0.23" },
     { name = "pytest-httpx", specifier = ">=0.30" },
@@ -1003,8 +1044,16 @@ dependencies = [
     { name = "pydantic" },
 ]
 
+[package.optional-dependencies]
+tools = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
+]
+
 [package.dev-dependencies]
 dev = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-httpx" },
@@ -1015,11 +1064,16 @@ dev = [
 requires-dist = [
     { name = "cachetools", specifier = ">=5.3.0" },
     { name = "httpx", specifier = ">=0.27.0" },
+    { name = "mcp", marker = "extra == 'tools'", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", marker = "extra == 'tools'", editable = "packages/toolkit" },
     { name = "pydantic", specifier = ">=2.7.0" },
 ]
+provides-extras = ["tools"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", editable = "packages/toolkit" },
     { name = "pytest", specifier = ">=8.2" },
     { name = "pytest-asyncio", specifier = ">=0.23" },
     { name = "pytest-httpx", specifier = ">=0.30" },
@@ -1037,8 +1091,16 @@ dependencies = [
     { name = "pydantic-settings" },
 ]
 
+[package.optional-dependencies]
+tools = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
+]
+
 [package.dev-dependencies]
 dev = [
+    { name = "mcp" },
+    { name = "od-connectors-toolkit" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-httpx" },
@@ -1050,11 +1112,16 @@ requires-dist = [
     { name = "cachetools", specifier = ">=5.3.0" },
     { name = "httpx", specifier = ">=0.27.0" },
     { name = "jinja2", specifier = ">=3.1" },
+    { name = "mcp", marker = "extra == 'tools'", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", marker = "extra == 'tools'", editable = "packages/toolkit" },
     { name = "pydantic-settings", specifier = ">=2.3.0" },
 ]
+provides-extras = ["tools"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "mcp", specifier = ">=2.3,<3" },
+    { name = "od-connectors-toolkit", editable = "packages/toolkit" },
     { name = "pytest", specifier = ">=8.2" },
     { name = "pytest-asyncio", specifier = ">=0.23" },
     { name = "pytest-httpx", specifier = ">=0.30" },
