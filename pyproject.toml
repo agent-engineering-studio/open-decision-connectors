@@ -12,6 +12,7 @@ package = false
 members = ["packages/*", "connectors/*"]
 
 [tool.uv.sources]
+od-connectors-toolkit = { workspace = true }
 opendata-bdap = { workspace = true }
 opendata-census = { workspace = true }
 opendata-centriditalia = { workspace = true }
