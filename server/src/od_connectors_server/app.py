@@ -1,0 +1,153 @@
+"""L'applicazione ASGI: un server MCP su ``/mcp``, ``/healthz``, token opzionale, controllo all'avvio."""
+
+from __future__ import annotations
+
+import hmac
+import json
+import logging
+from collections.abc import AsyncIterator, Collection, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import Any
+
+from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
+from od_connectors_toolkit import MAX_OPERATIONS, TEMI
+from starlette.applications import Starlette
+from starlette.requests import Request
+from starlette.responses import JSONResponse
+from starlette.routing import Route
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from od_connectors_server.registry import Register
+
+log = logging.getLogger("od_connectors_server")
+
+E_UNKNOWN = "{name}: strumento non registrato"
+E_SOURCE = "{name}: il metadato «source» deve essere «{name}»"
+E_URLS = "{name}: manca il metadato «accepts_urls» (vero o falso)"
+E_LIBRARIES = "{name}: manca il metadato «libraries»"
+E_ONE_OF = "{name}: lo schema non è un'alternativa di operazioni (da 1 a 3)"
+E_TEMI = "{name}: «temi» deve essere un elenco non vuoto di temi tra: {elenco}"
+E_UNDECLARED_URL = "{name}: accetta indirizzi ({param}) ma dichiara accepts_urls falso"
+E_UNAUTHORIZED = "Credenziale mancante o non valida."
+
+# Gli stessi parametri-indirizzo che il toolkit riconosce quando registra uno strumento.
+_URL_FIELDS = {"url", "urls", "portale"}
+
+
+def _is_url_param(param: str) -> bool:
+    return param in _URL_FIELDS or param.endswith(("_url", "_urls"))
+
+
+def _variants(schema: Any) -> list[dict[str, Any]] | None:
+    one_of = schema.get("oneOf") if isinstance(schema, dict) else None
+    if not isinstance(one_of, list) or not 1 <= len(one_of) <= MAX_OPERATIONS:
+        return None
+    if not all(isinstance(v, dict) for v in one_of):
+        return None
+    return one_of
+
+
+async def check_tools(server: MCPServer[Any], names: Collection[str]) -> list[str]:
+    """I messaggi d'errore degli strumenti non conformi (lista vuota se tutto è in regola)."""
+    listed = {tool.name: tool for tool in await server.list_tools()}
+    errors: list[str] = []
+    for name in sorted(names):
+        tool = listed.get(name)
+        if tool is None:
+            errors.append(E_UNKNOWN.format(name=name))
+            continue
+        meta = tool.meta or {}
+        if meta.get("source") != name:
+            errors.append(E_SOURCE.format(name=name))
+        accepts_urls = meta.get("accepts_urls")
+        if not isinstance(accepts_urls, bool):
+            errors.append(E_URLS.format(name=name))
+        libraries = meta.get("libraries")
+        if not isinstance(libraries, list) or not libraries:
+            errors.append(E_LIBRARIES.format(name=name))
+        variants = _variants(tool.input_schema)
+        if variants is None:
+            errors.append(E_ONE_OF.format(name=name))
+        temi = meta.get("temi")
+        if not isinstance(temi, list) or not temi or not all(isinstance(t, str) and t in TEMI for t in temi):
+            errors.append(E_TEMI.format(name=name, elenco=", ".join(TEMI)))
+        if variants is not None and accepts_urls is False:
+            params = [p for v in variants for p in v.get("properties", {})]
+            url_param = next((p for p in params if _is_url_param(p)), None)
+            if url_param is not None:
+                errors.append(E_UNDECLARED_URL.format(name=name, param=url_param))
+    return errors
+
+
+class _BearerToken:
+    """Middleware ASGI puro: ogni percorso tranne ``/healthz`` richiede ``Authorization: Bearer <token>``."""
+
+    OPEN_PATHS = frozenset({"/healthz"})
+
+    def __init__(self, app: ASGIApp, token: str) -> None:
+        self.app = app
+        self._token = token.encode()
+
+    def _allowed(self, scope: Scope) -> bool:
+        for key, value in scope["headers"]:
+            if key == b"authorization":
+                scheme, _, credential = value.partition(b" ")
+                return scheme.lower() == b"bearer" and hmac.compare_digest(credential, self._token)
+        return False
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] not in ("http", "websocket") or scope.get("path") in self.OPEN_PATHS:
+            await self.app(scope, receive, send)
+            return
+        if self._allowed(scope):
+            await self.app(scope, receive, send)
+            return
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        body = json.dumps({"error": E_UNAUTHORIZED}).encode()
+        await send({"type": "http.response.start", "status": 401, "headers": [
+            (b"content-type", b"application/json"),
+            (b"content-length", str(len(body)).encode()),
+            (b"www-authenticate", b"Bearer"),
+        ]})
+        await send({"type": "http.response.body", "body": body})
+
+
+async def _healthz(request: Request) -> JSONResponse:
+    return JSONResponse({"status": "ok"})
+
+
+def build_app(registrars: Mapping[str, Register], *, token: str | None = None) -> Starlette:
+    server = MCPServer(name="od-connectors")
+    stack = AsyncExitStack()
+    for register in registrars.values():
+        register(server, stack)
+    app = server.streamable_http_app(
+        streamable_http_path="/mcp",
+        stateless_http=True,
+        json_response=True,
+        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+    )
+    names = list(registrars)
+
+    @asynccontextmanager
+    async def lifespan(_: Starlette) -> AsyncIterator[None]:
+        async with stack:  # si chiude anche se il controllo fallisce
+            errors = await check_tools(server, names)
+            if errors:
+                raise RuntimeError("Strumenti non conformi: " + "; ".join(errors))
+            if not token:
+                log.warning(
+                    "OD_CONNECTORS_TOKEN non è impostato: il server non chiede alcuna credenziale. "
+                    "Va eseguito solo su una rete interna, mai esposto su Internet."
+                )
+            async with server.session_manager.run():
+                yield
+
+    app.router.lifespan_context = lifespan
+    app.router.routes.insert(0, Route("/healthz", _healthz, methods=["GET"]))
+    if token:
+        app.add_middleware(_BearerToken, token=token)
+    return app

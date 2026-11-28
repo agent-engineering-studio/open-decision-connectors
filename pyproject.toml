@@ -9,9 +9,10 @@ license = "MIT"
 package = false
 
 [tool.uv.workspace]
-members = ["packages/*", "connectors/*"]
+members = ["packages/*", "server", "connectors/*"]
 
 [tool.uv.sources]
+od-connectors-server = { workspace = true }
 od-connectors-toolkit = { workspace = true }
 opendata-bdap = { workspace = true }
 opendata-census = { workspace = true }
