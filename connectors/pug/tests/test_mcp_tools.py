@@ -5,6 +5,8 @@ from __future__ import annotations
 from contextlib import AsyncExitStack
 from urllib.parse import parse_qs
 
+import json
+
 import httpcore
 import httpx
 import pytest
@@ -45,7 +47,7 @@ def text(result) -> str:
 
 
 def _fake_zoning(monkeypatch, zoning, seen=None):
-    async def fetch_zoning(*, comune_nome, base_url, client=None):
+    async def fetch_zoning(*, comune_nome, base_url, client=None, max_bytes=None):
         if seen is not None:
             seen.update(comune_nome=comune_nome, base_url=base_url, client=client)
         return zoning
@@ -131,7 +133,8 @@ async def test_the_ckan_client_is_capped_and_goes_through_safe_client(monkeypatc
     await call(registry, operazione="zonizzazione", comune="Bari")
     assert len(made) == 1
     assert type(seen["client"]).__name__ == "CkanClient"
-    assert type(seen["client"]._provided).__name__ == "CappedClient"
+    assert type(seen["client"]._provided).__name__ == "_Watched"
+    assert type(seen["client"]._provided._capped).__name__ == "CappedClient"
 
 
 # --- ricerca e scarico simulati: dove va a finire ciò che scrive chi chiama --------------------------------
@@ -150,6 +153,46 @@ async def test_end_to_end_with_mocked_portal(httpx_mock, via_httpx_mock, registr
     assert result.structured_content["zona"] == "D" and result.structured_content["licenza"] == "IODL 2.0"
     search = httpx_mock.get_requests()[0]
     assert search.url.host == "dati.puglia.it" and search.url.path == "/api/3/action/package_search"
+
+
+def _big_geojson(target_bytes: int) -> dict:
+    ring = [[16.0 + i * 1e-5, 40.0 + i * 1e-5] for i in range(60)] + [[16.0, 40.0]]
+    feature = {"type": "Feature", "properties": {"zona": "D"}, "geometry": {"type": "Polygon", "coordinates": [ring]}}
+    count = target_bytes // len(json.dumps(feature)) + 1
+    return {"type": "FeatureCollection", "features": [feature] * count}
+
+
+async def test_a_real_sized_geojson_is_read_and_only_a_summary_comes_back(httpx_mock, via_httpx_mock, registry):
+    geojson = _big_geojson(1_100_000)
+    assert len(json.dumps(geojson)) > 1_000_000  # oltre i 512 KB del client CKAN
+    httpx_mock.add_response(json={"success": True, "result": {"results": [PACKAGE]}})
+    httpx_mock.add_response(url="https://dati.puglia.it/dataset/pug/zoning.geojson", json=geojson)
+    result = await call(registry, operazione="zonizzazione", comune="Gioia del Colle")
+    assert not result.is_error, text(result)
+    data = result.structured_content
+    assert data["trovato"] is True and data["numero_zone"] == len(geojson["features"])
+    assert "features" not in data and "coordinates" not in text(result) and len(text(result)) < 2000
+
+
+async def test_a_geojson_over_the_cap_is_found_but_too_large(monkeypatch, httpx_mock, via_httpx_mock, registry):
+    monkeypatch.setattr(mcp_tools, "MAX_GEOJSON_BYTES", 100_000)
+    httpx_mock.add_response(json={"success": True, "result": {"results": [PACKAGE]}})
+    httpx_mock.add_response(url="https://dati.puglia.it/dataset/pug/zoning.geojson", json=_big_geojson(300_000))
+    for operazione, extra in (("zonizzazione", {}), ("zona_punto", {"lat": 40.0, "lon": 16.0})):
+        if extra:
+            httpx_mock.add_response(json={"success": True, "result": {"results": [PACKAGE]}})
+            httpx_mock.add_response(url="https://dati.puglia.it/dataset/pug/zoning.geojson",
+                                    json=_big_geojson(300_000))
+        result = await call(registry, operazione=operazione, comune="Gioia del Colle", **extra)
+        assert not result.is_error, text(result)
+        assert result.structured_content["trovato"] is False
+        assert result.structured_content["motivo"] == "dataset trovato ma troppo grande per essere letto"
+
+
+async def test_not_found_has_no_reason(monkeypatch, registry):
+    _fake_zoning(monkeypatch, None)
+    result = await call(registry, operazione="zonizzazione", comune="Atlantide")
+    assert "motivo" not in result.structured_content
 
 
 async def test_the_comune_only_reaches_the_query_parameter(httpx_mock, via_httpx_mock, registry):

@@ -43,7 +43,9 @@ scende fino a 3 anni prima.
 Il codice ISTAT sceglie il livello: 6 cifre comune, 3 provincia, 2 regione. `cerca(codice_istat, limit 1-50)`,
 `dettaglio(centro_id)` (serie delle rilevazioni), `accoglienza(codice_istat)` (capienza, presenze e costo medio
 dall'ultima rilevazione di ogni centro). I CSV si scaricano in un mirror locale (circa 20 MB) in background
-all'avvio del server; finché non c'è lo strumento risponde «Dati in preparazione, riprova tra poco.». Un mirror
+all'avvio del server; finché non c'è lo strumento risponde «Dati in preparazione, riprova tra poco.». Se il primo scarico
+fallisce risponde invece «Dati non disponibili: la fonte non risponde.» e riprova alla chiamata successiva dopo una
+pausa che raddoppia a ogni fallimento (5 minuti, poi 10, fino a un'ora). Un mirror
 scaduto (7 giorni) si serve com'è mentre si rinnova, e se il rinnovo fallisce resta quello vecchio. Il file sta in
 `CENTRIDITALIA_DB_PATH` (da mettere su un volume).
 
@@ -76,7 +78,10 @@ si scende fino a 5 anni prima (`anno` nel risultato è quello usato). Il CSV dec
 `scuole(cod_comune)`: plessi statali e paritarie per ordine di scuola (anagrafe del Ministero dell'Istruzione).
 
 ## salute
-`farmacie(cod_comune)`: farmacie attive, in totale e per tipologia (Ministero della Salute).
+`farmacie(cod_comune)`: farmacie attive, in totale e per tipologia (Ministero della Salute). Il portale
+dati.salute.gov.it richiede una configurazione TLS vecchia: la libreria abbassa il livello di sicurezza dei cifrari
+(`DEFAULT@SECLEVEL=1`) mantenendo però la verifica del certificato e del nome; l'indirizzo è fisso (lo sceglie
+l'operatore), quindi il rischio resta limitato a quel solo host.
 
 ## wikidata
 `comune(cod_comune)`: popolazione, superficie e sito da Wikidata (CC0). Nella query SPARQL entra solo il codice a
@@ -94,7 +99,9 @@ un indirizzo http(s) pubblico scelto da chi chiama: il ZIP si scarica con `safe_
 `CappedClient` (tetto di 20 MiB sul file scaricato). Prima di leggerlo l'archivio si controlla: al massimo 500
 voci, 32 MiB decompressi per voce e 256 MiB in totale, nomi con `..`, percorsi assoluti o `\` rifiutati, file
 cifrati rifiutati; non si estrae nulla su disco, si legge in streaming solo `stops.txt` (alla radice o in una
-sola cartella). Fermate con coordinate mancanti o fuori intervallo sono scartate.
+sola cartella). Si leggono al più 200 000 righe di `stops.txt` (conta le righe, non solo le fermate valide): un feed
+con più righe è rifiutato con un errore in italiano, non troncato. Il parsing gira in un thread a parte, così non
+blocca il server. Fermate con coordinate mancanti o fuori intervallo sono scartate.
 
 ## landscape
 `stato(regione)`: il piano paesaggistico della regione (nome libero, anche «Regione Puglia») è un servizio
@@ -109,8 +116,10 @@ geometrie, più `numero_zone`; `zona_punto(comune, lat, lon)`: la zona omogenea 
 dalle zone) e l'attributo che la porta (`zone_key`). Dei parametri solo il nome del comune entra nella richiesta,
 come valore di `q` nella ricerca CKAN; il portale è fisso. L'indirizzo della risorsa GeoJSON lo scrive il portale
 nei metadati: ricerca, scarico e redirect passano da `safe_client` e `CappedClient`. `{"trovato": false}` vale sia
-per «non pubblicata» sia per un errore della fonte; la libreria legge al più 512 KB del GeoJSON, un file più grande
-non è interpretabile e dà lo stesso esito.
+per «non pubblicata» sia per un errore della fonte (comprese le risorse su indirizzi interni, rifiutate da
+`safe_client`). Il GeoJSON si legge fino a 20 MiB (i file veri sono di qualche MB); oltre, il risultato è
+`{"trovato": false, "motivo": "dataset trovato ma troppo grande per essere letto"}`. All'agente tornano sempre e
+solo il riassunto o la zona del punto, mai le geometrie.
 
 ## sinsir
 `contaminazione(lat, lon, cod_comune)`: il punto ricade in un Sito di Interesse Nazionale e quanti procedimenti di

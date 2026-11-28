@@ -234,9 +234,52 @@ async def test_failed_warmup_is_not_retried_at_every_call(monkeypatch, registry)
     await mcp_tools._warmup.task
     for _ in range(3):
         result = await call(registry, operazione="cerca", codice_istat="072006")
-        assert result.is_error and text(result) == "Dati in preparazione, riprova tra poco."
+        # dopo un rinnovo fallito non si resta «in preparazione» per sempre: la fonte è non disponibile
+        assert result.is_error and text(result) == "Dati non disponibili: la fonte non risponde."
+        assert "segreto" not in text(result)
     await asyncio.sleep(0)
     assert attempts == [1]  # dopo un fallimento si aspetta prima di riprovare
+
+
+async def test_failed_warmup_is_retried_after_the_pause_with_growing_backoff(monkeypatch, registry):
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "missing")
+    attempts = []
+
+    async def ensure_ready(self, *, force=False):
+        attempts.append(1)
+        raise CentriDItaliaError("giu")
+
+    monkeypatch.setattr(CentriDItaliaClient, "ensure_ready", ensure_ready)
+    clock = [1000.0]
+    monkeypatch.setattr(mcp_tools.time, "monotonic", lambda: clock[0])
+    pauses = []
+    for _ in range(3):
+        await call(registry, operazione="cerca", codice_istat="072006")
+        await mcp_tools._warmup.task
+        pauses.append(mcp_tools._warmup.retry_at - clock[0])
+        clock[0] = mcp_tools._warmup.retry_at + 1  # passata la pausa, la chiamata dopo riprova
+    assert len(attempts) == 3 and pauses[0] == mcp_tools.RETRY_SECONDS
+    assert pauses[1] == 2 * pauses[0] and pauses[2] > pauses[1]
+    assert max(pauses) <= mcp_tools.MAX_RETRY_SECONDS
+
+
+async def test_success_after_a_failure_clears_the_unavailable_state(monkeypatch, registry):
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "missing")
+    outcomes = [CentriDItaliaError("giu"), None]
+
+    async def ensure_ready(self, *, force=False):
+        if (outcome := outcomes.pop(0)) is not None:
+            raise outcome
+
+    monkeypatch.setattr(CentriDItaliaClient, "ensure_ready", ensure_ready)
+    await call(registry, operazione="cerca", codice_istat="072006")
+    await mcp_tools._warmup.task
+    assert mcp_tools._warmup.failures == 1
+    mcp_tools._warmup.retry_at = 0.0
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "fresh")
+    mcp_tools._warmup.kick()
+    await mcp_tools._warmup.task
+    assert mcp_tools._warmup.failures == 0
 
 
 async def test_startup_hook_starts_the_warmup(monkeypatch, refreshes):

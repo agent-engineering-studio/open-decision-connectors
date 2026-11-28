@@ -5,7 +5,9 @@ indirizzi. Si espongono solo dati aggregati per centro.
 
 Il mirror (circa 20 MB) non si costruisce dentro una chiamata: all'avvio del server parte un lavoro in
 background (``registry.on_startup``) che lo scarica; finché non c'è, lo strumento risponde «dati in
-preparazione». Un mirror scaduto si serve com'è mentre si rinnova, e se il rinnovo fallisce resta quello
+preparazione». Se il rinnovo fallisce e il mirror manca ancora, dice che la fonte non è disponibile e
+riprova alla chiamata successiva dopo una pausa che raddoppia a ogni fallimento (da 5 minuti a un'ora).
+Un mirror scaduto si serve com'è mentre si rinnova, e se il rinnovo fallisce resta quello
 vecchio. Il percorso del file si sceglie con ``CENTRIDITALIA_DB_PATH`` (in compose va su un volume).
 """
 
@@ -36,8 +38,10 @@ from opendata_centriditalia import LICENZA, CentriDItaliaClient, CentriDItaliaEr
 __all__ = ["register_tools"]
 
 log = logging.getLogger("opendata-centriditalia.tools")
-RETRY_SECONDS = 300  # dopo un rinnovo fallito si aspetta prima di riprovare
+RETRY_SECONDS = 300  # dopo un rinnovo fallito si aspetta prima di riprovare; a ogni fallimento il doppio
+MAX_RETRY_SECONDS = 3600
 E_PREPARING = "Dati in preparazione, riprova tra poco."
+E_UNAVAILABLE = "Dati non disponibili: la fonte non risponde."
 LABEL = "Centri d'Italia (openpolis)"
 E_SOURCE = "Centri d'Italia non ha risposto in modo utilizzabile."
 _CENTRO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
@@ -79,6 +83,7 @@ class _Warmup:
     def __init__(self) -> None:
         self.task: asyncio.Task[None] | None = None
         self.retry_at = 0.0
+        self.failures = 0  # rinnovi falliti di fila: finché c'è un fallimento e il mirror manca, la fonte non risponde
 
     def kick(self) -> None:
         if (self.task is not None and not self.task.done()) or time.monotonic() < self.retry_at:
@@ -103,8 +108,11 @@ class _Warmup:
         except Exception as exc:  # il lavoro non deve mai far cadere il server
             log.warning("Mirror di Centri d'Italia non pronto: %s", type(exc).__name__)
             ok = False
-        if not ok:
-            self.retry_at = time.monotonic() + RETRY_SECONDS
+        if ok:
+            self.failures = 0
+        else:
+            self.retry_at = time.monotonic() + min(RETRY_SECONDS * 2**self.failures, MAX_RETRY_SECONDS)
+            self.failures += 1
 
 
 _warmup = _Warmup()
@@ -129,7 +137,7 @@ def _client() -> CentriDItaliaClient:
     if state != "fresh":
         _warmup.kick()
     if state == "missing":
-        raise ToolError(E_PREPARING)
+        raise ToolError(E_UNAVAILABLE if _warmup.failures else E_PREPARING)
     return client
 
 

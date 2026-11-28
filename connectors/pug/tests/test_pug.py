@@ -88,3 +88,18 @@ async def test_fetch_zoning_failsafe_su_errore() -> None:
             raise RuntimeError("ckan down")
 
     assert await fetch_zoning(comune_nome="X", base_url="https://x", client=_Boom()) is None
+
+
+async def test_fetch_zoning_passes_the_download_cap_when_given() -> None:
+    seen = []
+
+    class _Capture(_FakeCkan):
+        async def download_resource(self, _url, max_bytes=None):  # noqa: ANN001, ANN201
+            seen.append(max_bytes)
+            return {"content": self._content}
+
+    fake = _Capture([_pkg()], json.dumps(_FC))
+    kw = {"comune_nome": "Gioia del Colle", "base_url": "https://dati.puglia.it", "client": fake}
+    assert await fetch_zoning(**kw, max_bytes=20_000_000) is not None
+    assert await fetch_zoning(**kw) is not None
+    assert seen == [20_000_000, None]

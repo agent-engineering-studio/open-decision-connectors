@@ -7,6 +7,7 @@ La licenza del feed va tracciata dal chiamante (varia per ente).
 
 from __future__ import annotations
 
+import asyncio
 import csv
 import io
 import math
@@ -22,6 +23,7 @@ HTTP_TIMEOUT = 60.0
 MAX_ENTRIES = 500  # voci dell'archivio
 MAX_ENTRY_BYTES = 32 * 1024 * 1024  # dimensione decompressa di ``stops.txt``
 MAX_TOTAL_BYTES = 256 * 1024 * 1024  # somma delle dimensioni decompresse dichiarate da tutte le voci
+MAX_ROWS = 200_000  # righe di ``stops.txt`` lette (non solo le valide): oltre, il feed si rifiuta
 STOPS_FILE = "stops.txt"
 
 
@@ -66,13 +68,16 @@ def parse_stops(
     max_entries: int | None = None,
     max_entry_bytes: int | None = None,
     max_total_bytes: int | None = None,
+    max_rows: int | None = None,
 ) -> list[GtfsStop]:
     """Estrae le fermate da uno zip GTFS in memoria. Righe invalide ignorate.
 
     L'archivio si controlla prima di leggerlo (``GtfsFeedError`` se non passa): numero di voci, dimensione
     decompressa dichiarata di ogni voce e totale, nomi con ``..``, percorsi assoluti o ``\\``. Non si estrae
-    nulla su disco: si legge in streaming solo ``stops.txt``, fermandosi se supera ``max_entry_bytes``.
+    nulla su disco: si legge in streaming solo ``stops.txt``, fermandosi se supera ``max_entry_bytes`` o
+    ``max_rows`` righe (``GtfsFeedError``: un feed con più righe non si tronca in silenzio, si rifiuta).
     """
+    max_rows = MAX_ROWS if max_rows is None else max_rows
     max_entries = MAX_ENTRIES if max_entries is None else max_entries
     max_entry_bytes = MAX_ENTRY_BYTES if max_entry_bytes is None else max_entry_bytes
     max_total_bytes = MAX_TOTAL_BYTES if max_total_bytes is None else max_total_bytes
@@ -99,7 +104,9 @@ def parse_stops(
             with zf.open(info) as fh:
                 text = io.TextIOWrapper(_Capped(fh, max_entry_bytes), encoding="utf-8-sig", errors="replace",
                                         newline="")
-                for row in csv.DictReader(text):
+                for count, row in enumerate(csv.DictReader(text), 1):
+                    if count > max_rows:
+                        raise GtfsFeedError(f"Il feed contiene troppe fermate (oltre {max_rows}).")
                     try:
                         lat, lon = float(row["stop_lat"]), float(row["stop_lon"])
                         if not _valid(lat, lon):
@@ -145,8 +152,8 @@ async def fetch_stops(url: str, *, client: Any = None) -> list[GtfsStop]:
     if client is not None:
         resp = await client.get(url)
         resp.raise_for_status()
-        return parse_stops(resp.content)
+        return await asyncio.to_thread(parse_stops, resp.content)
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT, follow_redirects=True) as own:
         resp = await own.get(url)
         resp.raise_for_status()
-        return parse_stops(resp.content)
+        return await asyncio.to_thread(parse_stops, resp.content)

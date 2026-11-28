@@ -5,15 +5,18 @@ ricerca ``q`` (mai nell'indirizzo): il portale è quello fisso del registro di `
 L'indirizzo della risorsa GeoJSON, invece, lo scrive il portale nei metadati del dataset: perciò ogni richiesta
 (ricerca, scarico, redirect) passa da ``safe_client`` del toolkit e ogni corpo è fermato da ``CappedClient``.
 La libreria non distingue «non pubblicata» da «errore della fonte»: entrambi danno ``{"trovato": false}``.
+Un GeoJSON più grande di ``MAX_GEOJSON_BYTES`` (20 MiB, i file veri dei comuni sono di qualche MB) non si scarica
+e si dichiara come tale («trovato ma troppo grande»), non come «non pubblicato». All'agente tornano sempre e
+solo il riassunto o la zona del punto, mai le geometrie.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack
 from typing import Any
 
 from od_connectors_toolkit import (
+    BodyTooLarge,
     CappedClient,
     Lat,
     Lon,
@@ -36,6 +39,8 @@ __all__ = ["register_tools"]
 PORTAL_KEY = "puglia"
 LABEL = "dati.puglia.it"
 TIMEOUT = 20.0
+MAX_GEOJSON_BYTES = 20 * 1024 * 1024  # tetto di scarico del GeoJSON (il predefinito del client CKAN è 512 KB)
+MOTIVO_TROPPO_GRANDE = "dataset trovato ma troppo grande per essere letto"
 
 
 class _Params(BaseModel):
@@ -58,28 +63,50 @@ def _portal_url() -> str:
     return portal.base_url
 
 
-@asynccontextmanager
-async def _ckan() -> AsyncIterator[CkanClient]:
-    inner = safe_client(timeout=TIMEOUT, headers={"Accept": "application/json"})
-    try:
-        async with CkanClient(client=CappedClient(inner)) as ckan:  # type: ignore[arg-type]
-            yield ckan
-    finally:
-        await inner.aclose()
+class _Watched:
+    """Il client col tetto, che ricorda se una risposta lo ha superato (la libreria poi la tratta come «assente»)."""
+
+    def __init__(self, inner: Any) -> None:
+        self._capped = CappedClient(inner, MAX_GEOJSON_BYTES)
+        self.too_large = False
+
+    async def get(self, url: str, **kwargs: Any) -> Any:
+        try:
+            return await self._capped.get(url, **kwargs)
+        except BodyTooLarge:
+            self.too_large = True
+            raise
+
+
+class _TooLarge(Exception):
+    pass
 
 
 async def _load(comune: str) -> PugZoning | None:
-    async with _ckan() as ckan:
-        return await opendata_pug.fetch_zoning(comune_nome=comune, base_url=_portal_url(), client=ckan)
+    inner = safe_client(timeout=TIMEOUT, headers={"Accept": "application/json"})
+    watched = _Watched(inner)
+    try:
+        async with CkanClient(client=watched) as ckan:  # type: ignore[arg-type]
+            zoning = await opendata_pug.fetch_zoning(
+                comune_nome=comune, base_url=_portal_url(), client=ckan, max_bytes=MAX_GEOJSON_BYTES)
+    finally:
+        await inner.aclose()
+    if zoning is None and watched.too_large:
+        raise _TooLarge
+    return zoning
 
 
-def _not_found() -> dict[str, Any]:
-    return {"trovato": False, **source_fields(LABEL, _portal_url(), None)}
+def _not_found(motivo: str | None = None) -> dict[str, Any]:
+    extra = {"motivo": motivo} if motivo else {}
+    return {"trovato": False, **extra, **source_fields(LABEL, _portal_url(), None)}
 
 
 async def _zonizzazione(params: BaseModel) -> dict[str, Any]:
     p: Zonizzazione = params  # type: ignore[assignment]
-    zoning = await _load(p.comune)
+    try:
+        zoning = await _load(p.comune)
+    except _TooLarge:
+        return _not_found(MOTIVO_TROPPO_GRANDE)
     if zoning is None:
         return _not_found()
     return {
@@ -92,7 +119,10 @@ async def _zonizzazione(params: BaseModel) -> dict[str, Any]:
 
 async def _zona_punto(params: BaseModel) -> dict[str, Any]:
     p: ZonaPunto = params  # type: ignore[assignment]
-    zoning = await _load(p.comune)
+    try:
+        zoning = await _load(p.comune)
+    except _TooLarge:
+        return _not_found(MOTIVO_TROPPO_GRANDE)
     if zoning is None:
         return _not_found()
     return {

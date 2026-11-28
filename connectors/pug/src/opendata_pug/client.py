@@ -69,12 +69,15 @@ def _detect_zone_key(features: list[dict]) -> str | None:
 
 
 async def fetch_zoning(
-    *, comune_nome: str, base_url: str, client: CkanClient | None = None,
+    *, comune_nome: str, base_url: str, client: CkanClient | None = None, max_bytes: int | None = None,
 ) -> PugZoning | None:
     """Cerca e legge la zonizzazione PUG/PRG del comune dal portale CKAN `base_url`.
 
     Ritorna ``PugZoning`` se trovata e interpretabile, altrimenti ``None`` (non
-    pubblicata / non interrogabile). Sempre fail-safe."""
+    pubblicata / non interrogabile). Sempre fail-safe.
+
+    ``max_bytes`` è il tetto di scarico del GeoJSON: senza, vale quello del client CKAN (512 KB), troppo
+    poco per i file veri dei comuni, che un file troncato rende «non interpretabili»."""
     if not comune_nome or not base_url:
         return None
 
@@ -91,7 +94,7 @@ async def fetch_zoning(
         url = _geojson_resource_url(pkg)
         if url is None:
             return None  # trovato ma senza risorsa GeoJSON interrogabile → non usabile
-        dl = await c.download_resource(url)
+        dl = await (c.download_resource(url) if max_bytes is None else c.download_resource(url, max_bytes))
         try:
             data = json.loads(dl.get("content") or "")
         except (ValueError, TypeError):

@@ -123,3 +123,73 @@ async def test_fetch_stops_uses_the_given_client(httpx_mock) -> None:
     async with httpx.AsyncClient() as client:
         stops = await fetch_stops("https://example.org/f.zip", client=client)
     assert len(stops) == 2
+
+
+# ── tetto alle righe e parsing fuori dal ciclo degli eventi ───────────────
+
+
+def _many_rows(count: int) -> bytes:
+    rows = "".join(f"S{i},P,40.1,16.1\n" for i in range(count))
+    return _zip({"stops.txt": "stop_id,stop_name,stop_lat,stop_lon\n" + rows})
+
+
+def test_row_cap_refuses_a_feed_with_too_many_rows() -> None:
+    from opendata_gtfs import parser
+
+    assert parser.MAX_ROWS == 200_000
+    with pytest.raises(GtfsFeedError, match="troppe fermate"):
+        parse_stops(_many_rows(50), max_rows=40)
+    assert len(parse_stops(_many_rows(40), max_rows=40)) == 40  # esattamente al tetto: va bene
+
+
+def test_row_cap_counts_rows_not_valid_stops() -> None:
+    body = "stop_id,stop_name,stop_lat,stop_lon\n" + "BAD,x,,\n" * 100
+    with pytest.raises(GtfsFeedError, match="troppe fermate"):
+        parse_stops(_zip({"stops.txt": body}), max_rows=50)
+
+
+async def test_fetch_stops_parses_in_a_worker_thread(monkeypatch) -> None:
+    import threading
+
+    from opendata_gtfs import fetch_stops, parser
+
+    seen = []
+    original = parser.parse_stops
+
+    def spy(data, **kw):
+        seen.append(threading.current_thread() is not threading.main_thread())
+        return original(data, **kw)
+
+    monkeypatch.setattr(parser, "parse_stops", spy)
+
+    class Client:
+        async def get(self, url):
+            return httpx.Response(200, content=_gtfs_zip(), request=httpx.Request("GET", url))
+
+    assert len(await fetch_stops("https://example.org/g.zip", client=Client())) == 2
+    assert seen == [True]
+
+
+async def test_the_event_loop_keeps_running_while_a_feed_is_parsed() -> None:
+    import asyncio
+
+    from opendata_gtfs import fetch_stops
+
+    big = _many_rows(150_000)
+
+    class Client:
+        async def get(self, url):
+            return httpx.Response(200, content=big, request=httpx.Request("GET", url))
+
+    ticks = 0
+
+    async def ticker():
+        nonlocal ticks
+        while True:
+            await asyncio.sleep(0.005)
+            ticks += 1
+
+    task = asyncio.ensure_future(ticker())
+    stops = await fetch_stops("https://example.org/g.zip", client=Client())
+    task.cancel()
+    assert len(stops) == 150_000 and ticks >= 2
