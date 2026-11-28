@@ -38,3 +38,12 @@ def test_command_line_prints_or_fails():
     assert (ok.returncode, ok.stdout.strip()) == (0, "opendata-ckan connectors/ckan")
     ko = subprocess.run([sys.executable, script, "v0.1.0"], capture_output=True, text=True)
     assert ko.returncode == 1 and ko.stderr.strip() == "Tag non riconosciuto: v0.1.0" and not ko.stdout
+
+
+def test_release_target_refuses_image_tag():
+    script = str(ROOT / "tools" / "release_target.py")
+    ko = subprocess.run([sys.executable, script, "od-connectors-v0.1.0"], capture_output=True, text=True)
+    assert ko.returncode != 0 and not ko.stdout
+    assert "tag dell'immagine: lo pubblica image.yml" in ko.stderr
+    with pytest.raises(ValueError, match="tag dell'immagine: lo pubblica image.yml"):
+        release_target("od-connectors-v0.1.0", ROOT)

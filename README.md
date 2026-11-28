@@ -337,7 +337,36 @@ situation room. Per usare il server da solo, una volta: `docker network create s
 
 Nessun test deve uscire in rete: le librerie usano mock e fixture, e il CI esegue anche `make test-offline`.
 Il CI (`.github/workflows/ci.yml`) fa lint, test su Python 3.11 e 3.13, test con la rete bloccata e la costruzione
-dell'immagine con un controllo di `/healthz`; non pubblica né spinge nulla.
+dell'immagine con un controllo di `/healthz`; non pubblica né spinge nulla (l'immagine la pubblica solo
+`image.yml`, vedi «Immagine»).
+
+## Immagine
+
+L'immagine è `ghcr.io/agent-engineering-studio/od-connectors:<versione>` (e `:sha-<sha corto>`; non esiste `latest`),
+costruita dal `Dockerfile` della radice. Il workflow `.github/workflows/image.yml` la costruisce e la spinge **solo**
+con un tag Git `od-connectors-v<versione>`, dove `<versione>` è la `version` di `server/pyproject.toml` (oppure con un
+avvio manuale su un tag che esiste già): mai da un ramo né da una pull request. Prima di costruire controlla che il tag
+corrisponda alla versione ed esegue `make test-offline`; dopo la spinta avvia l'immagine e controlla `/healthz`.
+`release.yml` (PyPI) ignora questi tag, e `tools/release_target.py` li rifiuta.
+
+Per pubblicare, chi ha il permesso: aggiornare `version` in `server/pyproject.toml` (e il riferimento in
+`compose.yaml`), poi
+
+```
+git tag od-connectors-v<versione> && git push origin od-connectors-v<versione>
+```
+
+Non è mai stato fatto: nessuna immagine è stata pubblicata. La prima volta il pacchetto GHCR va reso pubblico a mano
+(le impostazioni del pacchetto non si cambiano dal workflow).
+
+Provenienza (attestazione firmata, più provenienza e SBOM di BuildKit):
+
+```
+gh attestation verify oci://ghcr.io/agent-engineering-studio/od-connectors:<versione> -R agent-engineering-studio/open-decision-connectors
+```
+
+`compose.yaml` usa `${OD_CONNECTORS_IMAGE:-ghcr.io/agent-engineering-studio/od-connectors:0.1.0}`: `docker compose
+pull` scarica l'immagine pubblicata, `docker compose build` la costruisce dai sorgenti per lo sviluppo locale.
 
 ## Storia e licenze
 

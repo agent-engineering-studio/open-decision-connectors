@@ -3,8 +3,10 @@
 # i loro predefiniti nelle librerie e si cambiano in un file di override. Una variabile vuota vale come non impostata.
 services:
   od-connectors:
+    # `docker compose build` costruisce dai sorgenti (sviluppo locale) e dà all'immagine questo stesso nome;
+    # `docker compose pull` scarica invece l'immagine pubblicata su GHCR. OD_CONNECTORS_IMAGE la sostituisce.
     build: .
-    image: od-connectors:dev
+    image: ${OD_CONNECTORS_IMAGE:-ghcr.io/agent-engineering-studio/od-connectors:0.1.0}
     restart: unless-stopped
     expose: ["8080"]
     networks: [situation-room]

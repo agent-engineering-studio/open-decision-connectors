@@ -1,0 +1,110 @@
+# Pubblica l'immagine su GHCR, e solo da un tag `od-connectors-v<versione>` (o da un avvio manuale su un tag che
+# esiste già): mai da un ramo né da una pull request. La versione del tag deve essere quella di
+# `server/pyproject.toml`. Etichette: `<versione>` e `sha-<corto>`, nessun `latest`.
+# La prima volta il pacchetto GHCR va reso pubblico a mano (le impostazioni del pacchetto non si cambiano da qui).
+# Non è stato mai eseguito: nessun tag è stato creato.
+# Le azioni sono fissate allo SHA completo del commit; il commento dice la versione.
+name: image
+
+on:
+  push:
+    tags: ["od-connectors-v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag già esistente da pubblicare (od-connectors-v<versione>)"
+        required: true
+        type: string
+
+permissions: {}
+
+env:
+  IMAGE: ghcr.io/agent-engineering-studio/od-connectors
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  publish:
+    if: github.event_name == 'push' || startsWith(inputs.tag, 'od-connectors-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout del tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+          persist-credentials: false
+
+      - name: Il tag corrisponde alla versione di server/pyproject.toml
+        run: |
+          version="$(python3 -c "import tomllib; print(tomllib.load(open('server/pyproject.toml', 'rb'))['project']['version'])")"
+          if [ "$TAG" != "od-connectors-v$version" ]; then
+            echo "il tag $TAG non corrisponde alla versione $version di server/pyproject.toml" >&2
+            exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: "3.11"
+      - run: uv sync --locked --all-packages --all-extras --all-groups
+      - name: Test con la rete bloccata
+        run: make test-offline
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Etichette
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=${{ env.VERSION }}
+            type=sha,format=short,prefix=sha-
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT
+
+      - name: Costruisce e spinge
+        id: build
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          provenance: mode=max
+          sbom: true
+
+      - name: Attestazione di provenienza
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.build.outputs.digest }}
+          push-to-registry: true
+
+      - name: Avvia l'immagine spinta e controlla /healthz
+        run: |
+          docker run -d --name odc "$IMAGE:$VERSION"
+          ok=
+          for _ in $(seq 1 10); do
+            if docker exec odc python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/healthz')"; then
+              ok=1
+              break
+            fi
+            sleep 3
+          done
+          docker logs odc
+          [ -n "$ok" ] || { echo "il server non risponde su /healthz" >&2; exit 1; }

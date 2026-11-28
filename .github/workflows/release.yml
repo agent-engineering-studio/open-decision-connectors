@@ -3,12 +3,13 @@
 # Ogni distribuzione ha bisogno, una volta, di un publisher (anche «pending») su pypi.org che punti a questo
 # repository, a questo file e all'ambiente `pypi`. `od-connectors-toolkit` va pubblicato prima di qualunque
 # libreria il cui extra `tools` lo usa.
+# I tag `od-connectors-v<versione>` sono dell'immagine (image.yml) e qui sono esclusi.
 # Non è stato mai eseguito: nessun tag è stato creato.
 name: release
 
 on:
   push:
-    tags: ["*-v*"]
+    tags: ["*-v*", "!od-connectors-v*"]
 
 permissions:
   contents: read

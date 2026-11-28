@@ -20,6 +20,8 @@ def _pacchetti(root: Path) -> dict[str, tuple[str, Path]]:
 
 
 def release_target(tag: str, root: Path) -> tuple[str, Path]:
+    if tag.startswith("od-connectors-v"):
+        raise ValueError(f"Il tag {tag} è il tag dell'immagine: lo pubblica image.yml, non release.yml")
     m = TAG.match(tag)
     if not m:
         raise ValueError(f"Tag non riconosciuto: {tag}")

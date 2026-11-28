@@ -38,3 +38,11 @@ def test_compose_network_is_owned_by_the_situation_room():
 
 def test_compose_drops_capabilities():
     assert SERVICE["cap_drop"] == ["ALL"] and "no-new-privileges:true" in SERVICE["security_opt"]
+
+
+def test_compose_uses_the_published_image():
+    import tomllib
+
+    version = tomllib.loads((ROOT / "server" / "pyproject.toml").read_text())["project"]["version"]
+    assert SERVICE["image"] == f"${{OD_CONNECTORS_IMAGE:-ghcr.io/agent-engineering-studio/od-connectors:{version}}}"
+    assert SERVICE["build"] == "."
