@@ -139,3 +139,27 @@ I salti di redirect si seguono a mano e il loro corpo non si legge mai: solo la 
 tetto. Anche `istat` legge dal client con tetto; la verifica TLS dell'ISTAT è accesa e la disattiva solo
 l'operatore con `ISTAT_VERIFY_SSL=false`. La cache su disco dell'elenco dei dataflow sta in
 `~/.cache/opendata-sdmx` (si cambia con `SDMX_PERSISTENT_CACHE_DIR`, vuoto per disattivarla).
+
+## Non diventano operazioni
+Strumenti dei server di opendata-ai (commit d2f8541, elenco in `tools/old_tool_names.txt`) che il server nuovo non
+offre. La tabella con quelli che hanno un sostituto è nel README, sezione «Che cosa cambia per opendata-ai».
+Una colonna di motivi: «esplorazione interna» = serviva a opendata-ai per esplorare una fonte, a un agente di una
+situation room basta l'operazione `cerca`/`dettaglio`; «resta in opendata-ai» = è compito dell'applicazione, non di una fonte.
+
+- `ckan_status_show`, `ckan_site_read`: controlli di stato del portale; esplorazione interna.
+- `ckan_organization_list`, `ckan_organization_show`, `ckan_group_list`, `ckan_group_show`, `ckan_tag_list`: elenchi di organizzazioni, gruppi ed etichette; esplorazione interna.
+- `ckan_datastore_search_sql`: SQL libero sul DataStore, non ammesso (superficie d'attacco); si usa `cataloghi` · `righe`.
+- `ckan_resource_download`: scarico di una risorsa qualunque; non ammesso, si leggono le righe con `cataloghi` · `righe`.
+- `centriditalia_search_sai`, `centriditalia_reference_values`: progetti SAI e valori ammessi dei filtri; esplorazione interna.
+- `istat_get_codelist`, `istat_get_concept`, `istat_territorial_codes`: liste di codici e concetti SDMX; `istat` · `dettaglio` dà già dimensioni e codici ammessi del dataflow.
+- `istat_imprese_comune`: scorciatoia per le imprese di un comune; per ora senza sostituto (si usa `istat` · `cerca`/`dati`).
+- `istat_cache_stats`: diagnostica della cache; esplorazione interna.
+- `opencoesione_search_soggetti`, `opencoesione_funding_capacity`: soggetti attuatori e capacità di spesa; senza sostituto.
+- `opencoesione_reference_values`: valori ammessi dei filtri; un tema fuori elenco dà un errore con l'elenco.
+- `opencoesione_query_local`: interrogazioni sulla base locale; non esposte (vedi `opencoesione`).
+- `openpnrr_search_misure`, `openpnrr_search_scadenze`, `openpnrr_reference_struttura`: misure, scadenze e struttura del PNRR; esplorazione interna.
+- `reverse_geocode`, `osm_lookup_comune`, `osm_list_zones`: ricerca inversa e zone riconosciute; esplorazione interna (`osm` · `cerca`/`dettaglio` coprono l'uso corrente).
+- `find_nearby_places`, `search_category_in_bbox`, `explore_area`, `find_ev_charging_stations`: ricerche di luoghi attorno a un punto o in un riquadro; `osm` · `profilo` dà i conteggi per tipo, il resto è esplorazione interna.
+- `get_route`, `suggest_meeting_point`, `analyze_commute`: percorsi e punti d'incontro; resta in opendata-ai (nessuna fonte di dati aperti).
+- `osm_health`: diagnostica del servizio; esplorazione interna.
+- `render_geojson_map`, `render_multi_layer_map`, `compose_map_from_resources`: disegno di mappe; resta in opendata-ai.
