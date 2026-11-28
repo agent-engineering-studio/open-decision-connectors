@@ -1,4 +1,6 @@
 # Nessuna porta pubblicata sull'host: il server si raggiunge solo dalla rete interna «situation-room».
+# Qui passano solo le variabili senza un predefinito utile; gli indirizzi delle fonti (CKAN, ISTAT, Overpass...) hanno
+# i loro predefiniti nelle librerie e si cambiano in un file di override. Una variabile vuota vale come non impostata.
 services:
   od-connectors:
     build: .
@@ -6,6 +8,8 @@ services:
     restart: unless-stopped
     expose: ["8080"]
     networks: [situation-room]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     mem_limit: ${OD_CONNECTORS_MEM_LIMIT:-1g}
     volumes:
       - od-connectors-data:/data
@@ -15,15 +19,12 @@ services:
       OD_CONNECTORS_TOKEN: ${OD_CONNECTORS_TOKEN:-}
       OD_CONNECTORS_MAX_CONNECTIONS: ${OD_CONNECTORS_MAX_CONNECTIONS:-}
       SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:-}
-      OPENCOESIONE_DB_URL: ${OPENCOESIONE_DB_URL:-}
-      OVERPASS_URL: ${OVERPASS_URL:-}
-      OVERPASS_FALLBACK_URLS: ${OVERPASS_FALLBACK_URLS:-}
-      CKAN_DEFAULT_BASE_URL: ${CKAN_DEFAULT_BASE_URL:-}
-      ISTAT_SDMX_BASE_URL: ${ISTAT_SDMX_BASE_URL:-}
 
+# La rete è della situation room (il suo compose la crea); qui ci si aggancia soltanto. Per usare il server da
+# solo: `docker network create situation-room`.
 networks:
   situation-room:
-    name: situation-room
+    external: true
 
 volumes:
   od-connectors-data:

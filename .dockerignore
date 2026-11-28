@@ -13,3 +13,6 @@
 .superpowers
 .env
 **/.env
+.env.*
+**/.env.*
+**/*.sqlite

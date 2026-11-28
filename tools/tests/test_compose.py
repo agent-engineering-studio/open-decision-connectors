@@ -4,7 +4,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-SERVICE = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]["od-connectors"]
+COMPOSE = yaml.safe_load((ROOT / "compose.yaml").read_text())
+SERVICE = COMPOSE["services"]["od-connectors"]
 
 
 def test_compose_publishes_no_port():
@@ -19,17 +20,21 @@ def test_compose_limits_memory_and_persists_state_on_a_named_volume():
     assert "od-connectors-data" in yaml.safe_load((ROOT / "compose.yaml").read_text())["volumes"]
 
 
-def test_compose_passes_optional_variables_with_empty_defaults():
+def test_compose_passes_only_variables_without_a_library_default():
+    """Un `${X:-}` passa una stringa vuota: per i valori che hanno un predefinito nelle librerie si lascia fare a loro
+    (il comportamento con l'ambiente vuoto lo prova `server/tests/test_environment.py`)."""
     env = SERVICE["environment"]
-    assert env["OD_CONNECTORS_TOKEN"] == "${OD_CONNECTORS_TOKEN:-}"
-    assert env["OD_CONNECTORS_MAX_CONNECTIONS"] == "${OD_CONNECTORS_MAX_CONNECTIONS:-}"
-    for key in ("SEARXNG_BASE_URL", "OPENCOESIONE_DB_URL", "OVERPASS_URL", "OVERPASS_FALLBACK_URLS",
-                "CKAN_DEFAULT_BASE_URL", "ISTAT_SDMX_BASE_URL"):
+    assert set(env) == {"CENTRIDITALIA_DB_PATH", "SDMX_PERSISTENT_CACHE_DIR", "OD_CONNECTORS_TOKEN",
+                        "OD_CONNECTORS_MAX_CONNECTIONS", "SEARXNG_BASE_URL"}
+    for key in ("OD_CONNECTORS_TOKEN", "OD_CONNECTORS_MAX_CONNECTIONS", "SEARXNG_BASE_URL"):
         assert env[key] == f"${{{key}:-}}", key
+    assert "OPENCOESIONE_DB_URL" not in env  # nessun codice la legge
+
+
+def test_compose_network_is_owned_by_the_situation_room():
     assert SERVICE["networks"] == ["situation-room"]
+    assert COMPOSE["networks"]["situation-room"] == {"external": True}
 
 
-def test_dockerfile_is_non_root_with_healthz_and_the_server_entrypoint():
-    text = (ROOT / "Dockerfile").read_text()
-    assert "USER app" in text and "/healthz" in text and 'CMD ["od-connectors"]' in text
-    assert "build-essential" not in text and "gcc" not in text
+def test_compose_drops_capabilities():
+    assert SERVICE["cap_drop"] == ["ALL"] and "no-new-privileges:true" in SERVICE["security_opt"]

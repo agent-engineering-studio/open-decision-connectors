@@ -7,6 +7,7 @@ import logging
 import uvicorn
 
 from od_connectors_server.app import build_app
+from od_connectors_server.environment import drop_empty_env
 from od_connectors_server.registry import load_registrars
 from od_connectors_server.settings import settings_from_env
 
@@ -21,6 +22,7 @@ def configure_logging() -> None:
 
 def main() -> None:
     configure_logging()
+    drop_empty_env()  # prima di importare le librerie: una variabile vuota cancellerebbe i loro predefiniti
     try:
         settings = settings_from_env()
     except ValueError as exc:
