@@ -1,4 +1,4 @@
-"""Uno strumento MCP per fonte: un parametro ``operazione``, schema ``oneOf``, errori in italiano."""
+"""Uno strumento MCP per fonte: un parametro ``operazione``, schema piatto, errori in italiano."""
 
 from __future__ import annotations
 

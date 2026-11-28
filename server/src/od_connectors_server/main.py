@@ -12,11 +12,38 @@ from od_connectors_server.registry import load_registrars
 from od_connectors_server.settings import settings_from_env
 
 
+# Registri del server e del suo ambiente: gli unici i cui messaggi si lasciano interi.
+OWN_LOGGERS = ("od_connectors_server", "od_connectors_toolkit", "uvicorn")
+_previous_factory = logging.getLogRecordFactory()
+
+
+def _own(name: str) -> bool:
+    return any(name == own or name.startswith(own + ".") for own in OWN_LOGGERS)
+
+
+def _redacting_factory(*args, **kwargs) -> logging.LogRecord:
+    """Dei registri delle librerie restano nome, livello e tipo dell'eccezione: testo e argomenti no.
+
+    Le librerie scrivono negli avvisi indirizzi, query, coordinate e frammenti di risposta, cioè gli argomenti scelti
+    da chi chiama. Si interviene alla nascita del record, a qualunque livello e per qualunque gestore.
+    """
+    record = _previous_factory(*args, **kwargs)
+    if not _own(record.name):
+        kind = record.exc_info[0].__name__ if record.exc_info and record.exc_info[0] else None
+        record.msg = "evento della libreria" + (f": errore={kind}" if kind else "")
+        record.args = ()
+        record.exc_info = None
+        record.exc_text = None
+        record.stack_info = None
+    return record
+
+
 def configure_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    # httpx scrive a livello INFO l'indirizzo completo di ogni richiesta, query compresa: sono gli argomenti
-    # scelti da chi chiama. Nei log restano solo strumento, operazione, esito e tipo dell'eccezione.
-    for noisy in ("httpx", "httpcore"):
+    # Le librerie (e httpx) scrivono gli argomenti di chi chiama; nei log restano solo strumento, operazione,
+    # esito e tipo dell'eccezione.
+    logging.setLogRecordFactory(_redacting_factory)
+    for noisy in ("httpx", "httpcore"):  # inoltre niente rumore: una riga per richiesta
         logging.getLogger(noisy).setLevel(logging.WARNING)
 
 
