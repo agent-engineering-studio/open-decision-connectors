@@ -11,10 +11,13 @@ import re
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass
+from io import BytesIO
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
+from xml.etree import ElementTree
 
 import httpx
+from cachetools import TTLCache
 from mcp.server.mcpserver.exceptions import ToolError
 from od_connectors_toolkit import (
     CappedClient,
@@ -28,7 +31,7 @@ from od_connectors_toolkit import (
 )
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
-from opendata_sdmx import SdmxClient, SdmxError, data_path
+from opendata_sdmx import SdmxClient, SdmxError
 from opendata_sdmx import client as sdmx_client
 from opendata_sdmx.client import _normalize_base
 
@@ -36,6 +39,11 @@ __all__ = ["register_tools"]
 
 MAX_CSV_CHARS = 120_000
 MAX_VALUES = 50  # codici mostrati per dimensione
+# L'elenco dei dataflow di Eurostat (anche solo gli «stub») pesa circa 7 MB e quello dell'OCSE circa 10 MB: il tetto
+# del toolkit (5 MiB) non basta per quelle due letture.
+CATALOGO_MAX_BYTES = 16 * 1024 * 1024
+CATALOGO_TTL = 3600
+_CATALOGHI: TTLCache = TTLCache(maxsize=4, ttl=CATALOGO_TTL)  # base -> dataflow già letti (piccoli)
 E_NOT_FOUND = "Dataflow non trovato: controlla l'identificativo con l'operazione «cerca»."
 
 
@@ -46,18 +54,20 @@ class Agenzia:
     env: str  # variabile con cui l'operatore sceglie l'indirizzo
     predefinito: str
     verifica_da_env: bool  # solo l'ISTAT segue ``ISTAT_VERIFY_SSL``; le altre verificano sempre il TLS
+    etichette: bool = True  # CSV con le etichette dei codici (labels=both); Eurostat le rifiuta (risponde in XML)
+    xml: bool = False  # le strutture si chiedono in SDMX-ML (Eurostat risponde 406 a SDMX-JSON)
 
 
 AGENZIE: dict[str, Agenzia] = {
     "istat": Agenzia("ISTAT", "IT1", "ISTAT_SDMX_BASE_URL", "https://esploradati.istat.it/SDMXWS/rest", True),
     "eurostat": Agenzia("Eurostat", "ESTAT", "EUROSTAT_SDMX_BASE_URL",
-                        "https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1", False),
+                        "https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1", False, False, True),
     "ocse": Agenzia("OCSE", "all", "OECD_SDMX_BASE_URL", "https://sdmx.oecd.org/public/rest", False),
 }
 
 _DATAFLOW_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,59}$")
 _DATAFLOW_OCSE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,59},[A-Za-z0-9][A-Za-z0-9_.@-]{0,59}$")
-_CHIAVE = re.compile(r"^[A-Za-z0-9_.+@-]{0,200}$")
+_CHIAVE = re.compile(r"^(?!\.+$)[A-Za-z0-9_.+@-]{0,200}$")  # niente chiavi di soli punti
 _PERIODO = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
 
 
@@ -142,7 +152,7 @@ class Dati(_Flow):
 
 
 @asynccontextmanager
-async def _sdmx(agenzia: str) -> AsyncIterator[SdmxClient]:
+async def _sdmx(agenzia: str, limit_bytes: int | None = None) -> AsyncIterator[SdmxClient]:
     """Il client SDMX dell'agenzia, con il corpo di ogni risposta, redirect compresi, fermo al tetto del toolkit.
 
     L'indirizzo lo sceglie l'operatore, quindi non serve ``safe_client``. Il TLS è sempre verificato, tranne per
@@ -151,7 +161,7 @@ async def _sdmx(agenzia: str) -> AsyncIterator[SdmxClient]:
     ag = AGENZIE[agenzia]
     http = SdmxClient.new_http_client(verify=sdmx_client.VERIFY_SSL if ag.verifica_da_env else True)
     try:
-        async with SdmxClient(base_url=_base(agenzia), client=CappedClient(http)) as client:
+        async with SdmxClient(base_url=_base(agenzia), client=CappedClient(http, limit_bytes)) as client:
             yield client
     finally:
         await http.aclose()
@@ -188,6 +198,30 @@ def _dataflows(payload: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _dataflows_xml(text: str) -> list[dict[str, Any]]:
+    """I dataflow di un messaggio SDMX-ML 2.1, nella stessa forma di ``_dataflows``.
+
+    Mai DOCTYPE né entità (niente XXE né espansioni): il messaggio si rifiuta. Si legge a flusso e si scarta ogni
+    elemento già letto, perché l'elenco di Eurostat pesa diversi MB.
+    """
+    head = text[:4096].lower()
+    if "<!doctype" in head or "<!entity" in head or "<!doctype" in text.lower() or "<!entity" in text.lower():
+        raise SdmxError("SDMX-ML con DOCTYPE o entità rifiutato")
+    out: list[dict[str, Any]] = []
+    try:
+        for _, elem in ElementTree.iterparse(BytesIO(text.encode("utf-8")), events=("end",)):
+            if elem.tag.rpartition("}")[2] != "Dataflow":
+                continue
+            names = {n.get("{http://www.w3.org/XML/1998/namespace}lang"): (n.text or "").strip()
+                     for n in elem if n.tag.rpartition("}")[2] == "Name"}
+            out.append({"id": elem.get("id"), "agenzia": elem.get("agencyID"), "versione": elem.get("version"),
+                        "nome": names.get("it") or names.get("en"), "nome_en": names.get("en")})
+            elem.clear()
+    except ElementTree.ParseError:
+        raise SdmxError("SDMX-ML non valido") from None
+    return out
+
+
 def _dimensions(payload: Any) -> list[dict[str, Any]] | None:
     """Le dimensioni e i codici ammessi, da un ``availableconstraint`` SDMX-JSON."""
     found: list[dict[str, Any]] = []
@@ -217,18 +251,24 @@ def _dimensions(payload: Any) -> list[dict[str, Any]] | None:
 async def _cerca(params: BaseModel) -> dict[str, Any]:
     p: Cerca = params  # type: ignore[assignment]
     ag = AGENZIE[p.agenzia]
+    base = _base(p.agenzia)
     try:
-        async with _sdmx(p.agenzia) as c:
-            payload = await c.get_json(f"dataflow/{ag.elenco}")
+        if ag.xml:
+            every = _CATALOGHI.get(base)
+            if every is None:
+                async with _sdmx(p.agenzia, CATALOGO_MAX_BYTES) as c:
+                    every = _dataflows_xml(await c.get_xml(f"dataflow/{ag.elenco}", params={"detail": "allstubs"}))
+                _CATALOGHI[base] = every
+        else:
+            async with _sdmx(p.agenzia, None if p.agenzia == "istat" else CATALOGO_MAX_BYTES) as c:
+                every = _dataflows(await c.get_json(f"dataflow/{ag.elenco}"))
     except SdmxError:
         raise ToolError(f"{ag.nome} non ha risposto in modo utilizzabile.") from None
-    every = _dataflows(payload)
     if p.agenzia == "ocse":  # l'identificativo da riusare in dettaglio e dati è «agencyID,id»
         every = [{**f, "id": f"{f['agenzia']},{f['id']}"} if f.get("agenzia") else f for f in every]
     needle = p.testo.lower()
     matched = [f for f in every
                if needle in " ".join(str(f.get(k) or "") for k in ("id", "nome", "nome_en")).lower()]
-    base = _base(p.agenzia)
     results = []
     for f in matched[: p.limit]:
         agency, flow = _split(p.agenzia, str(f["id"]))
@@ -243,14 +283,18 @@ async def _dettaglio(params: BaseModel) -> dict[str, Any]:
     agency, flow = _split(p.agenzia, p.dataflow_id)
     try:
         async with _sdmx(p.agenzia) as c:
-            payload = await c.get_json(f"dataflow/{_seg(agency)}/{_seg(flow)}/latest")
-            flows = _dataflows(payload)
-            try:  # le dimensioni sono un di più: senza, la scheda resta valida
-                constraints = await c.get_json(f"availableconstraint/{_seg(flow)}/all/all",
-                                               params={"mode": "available"})
-                dimensions = _dimensions(constraints)
-            except SdmxError:
-                dimensions = None
+            path = f"dataflow/{_seg(agency)}/{_seg(flow)}/latest"
+            dimensions = None
+            if ag.xml:  # Eurostat non offre availableconstraint (405): niente dimensioni
+                flows = _dataflows_xml(await c.get_xml(path))
+            else:
+                flows = _dataflows(await c.get_json(path))
+                try:  # le dimensioni sono un di più: senza, la scheda resta valida
+                    constraints = await c.get_json(f"availableconstraint/{_seg(flow)}/all/all",
+                                                   params={"mode": "available"})
+                    dimensions = _dimensions(constraints)
+                except SdmxError:
+                    pass
     except SdmxError:
         raise ToolError(f"{ag.nome} non ha risposto in modo utilizzabile.") from None
     if not flows:
@@ -269,17 +313,19 @@ async def _dati(params: BaseModel) -> dict[str, Any]:
         query["endPeriod"] = p.a
     if p.ultimi is not None:
         query["lastNObservations"] = p.ultimi
+    key = quote(p.chiave.strip(), safe=".+@") if p.chiave and p.chiave.strip() else "all"
     if p.agenzia == "ocse":
         agency, flow = _split(p.agenzia, p.dataflow_id)
-        key = quote(p.chiave.strip(), safe=".+") if p.chiave and p.chiave.strip() else "all"
-        path = f"data/{_seg(agency)},{_seg(flow)},latest/{key}"
+        path = f"data/{_seg(agency)},{_seg(flow)},/{key}"  # versione vuota = l'ultima («latest» dà 400)
     else:
-        path = data_path(p.dataflow_id, p.chiave)
+        path = f"data/{_seg(p.dataflow_id)}/{key}"
     try:
         async with _sdmx(p.agenzia) as c:
-            csv = await c.get_csv(path, params=query)
+            csv = await c.get_csv(path, params=query, labels=ag.etichette)
     except SdmxError:
         raise ToolError(f"{ag.nome} non ha risposto in modo utilizzabile.") from None
+    if csv.lstrip().startswith("<"):  # un messaggio XML al posto del CSV: la fonte non ha capito la richiesta
+        raise ToolError(f"{ag.nome} non ha risposto in modo utilizzabile.")
     size = len(csv)
     truncated = size > MAX_CSV_CHARS
     if truncated:

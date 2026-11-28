@@ -86,6 +86,8 @@ CIRCUIT_COOLDOWN = float(os.getenv("SDMX_CIRCUIT_COOLDOWN_SECONDS", "600"))
 #   charset=UTF-8 in Accept → rejected (belongs in Content-Type, not Accept)
 # Official ISTAT page uses "version=1.0" in all REST examples.
 ACCEPT_JSON = "application/vnd.sdmx.structure+json;version=1.0"
+ACCEPT_XML = "application/vnd.sdmx.structure+xml;version=2.1"  # Eurostat non serve SDMX-JSON (406)
+ACCEPT_CSV_PLAIN = "application/vnd.sdmx.data+csv;version=1.0.0"  # Eurostat con labels=both risponde in XML
 ACCEPT_CSV = "application/vnd.sdmx.data+csv;version=1.0.0;labels=both"
 
 log = logging.getLogger("istat-mcp.sdmx")
@@ -301,9 +303,14 @@ class SdmxClient:
         except OSError as exc:
             log.warning("SDMX persistent cache write failed for %s: %s", path, exc)
 
-    async def get_csv(self, path: str, *, params: dict[str, Any] | None = None) -> str:
+    async def get_xml(self, path: str, *, params: dict[str, Any] | None = None) -> str:
+        """GET an SDMX structure endpoint requesting SDMX-ML 2.1. Never cached here (the catalogue is big)."""
+        resp = await self._get(path, accept=ACCEPT_XML, params=params)
+        return resp.text
+
+    async def get_csv(self, path: str, *, params: dict[str, Any] | None = None, labels: bool = True) -> str:
         """GET an SDMX data endpoint requesting SDMX-CSV. Never cached (can be large)."""
-        resp = await self._get(path, accept=ACCEPT_CSV, params=params)
+        resp = await self._get(path, accept=ACCEPT_CSV if labels else ACCEPT_CSV_PLAIN, params=params)
         return resp.text
 
     # ────────────────────────────── cache mgmt ─────────────────────────────

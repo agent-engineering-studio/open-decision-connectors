@@ -29,12 +29,19 @@ quello predefinito della libreria. `cerca(piattaforma, testo, portale?, limit 1-
 portale?)`, `righe(piattaforma, id, testo?, limit 1-100, portale?)`. Per `righe` su CKAN `id` è l'id della risorsa.
 
 ## statistiche
-`cerca(testo, limit 1-50, agenzia?)`, `dettaglio(dataflow_id, agenzia?)` (dimensioni e codici ammessi), `dati(dataflow_id,
-chiave?, da?, a?, ultimi? 1-20, agenzia?)`; `da` e `a` sono periodi `AAAA`, `AAAA-MM` o `AAAA-MM-GG`. Il CSV è
-troncato a 120000 caratteri. `agenzia` è `istat` (predefinita), `eurostat` o `ocse`; l'indirizzo di ogni agenzia lo
-sceglie l'operatore (`ISTAT_SDMX_BASE_URL`, `EUROSTAT_SDMX_BASE_URL`, `OECD_SDMX_BASE_URL`), mai chi chiama. Per
-l'`ocse` il `dataflow_id` è `<agencyID>,<id>` (per esempio `OECD.SDD.STES,DSD_STES@DF_CLI`), come lo restituisce
-`cerca` nel campo `id`; con le altre agenzie la virgola è rifiutata. Il nome `istat` non esiste più: è `statistiche`.
+`cerca(testo, limit 1-50, agenzia?)`, `dettaglio(dataflow_id, agenzia?)` (dimensioni e codici ammessi),
+`dati(dataflow_id, chiave?, da?, a?, ultimi? 1-20, agenzia?)`; `da` e `a` sono periodi `AAAA`, `AAAA-MM` o
+`AAAA-MM-GG`. Il CSV è troncato a 120000 caratteri. `agenzia` è `istat` (predefinita), `eurostat` o `ocse`;
+l'indirizzo di ogni agenzia lo sceglie l'operatore (`ISTAT_SDMX_BASE_URL`, `EUROSTAT_SDMX_BASE_URL`,
+`OECD_SDMX_BASE_URL`), mai chi chiama. Per l'`ocse` il `dataflow_id` è `<agencyID>,<id>` (per esempio
+`OECD.SDD.STES,DSD_STES@DF_CLI`), come lo restituisce `cerca` nel campo `id`; con le altre agenzie la virgola
+è rifiutata. Il nome `istat` non esiste più: è `statistiche`.
+
+Note per agenzia, verificate dal vivo: Eurostat serve le strutture solo in SDMX-ML (il server le legge senza
+DOCTYPE né entità) e non offre `availableconstraint`, quindi per `eurostat` `dettaglio` dà `dimensioni: null`;
+l'elenco dei suoi dataflow pesa circa 7 MB e quello dell'OCSE circa 10 MB, per questo le due letture hanno un
+tetto di 16 MiB (tutte le altre restano a 5 MiB) e l'elenco di Eurostat resta in memoria per un'ora. Gli
+identificativi di Eurostat sono maiuscoli (`NAMA_10_GDP`) ma accettano anche le minuscole.
 
 ## web
 `cerca(testo, limit 1-20)` richiede `SEARXNG_BASE_URL` nell'ambiente; `leggi(url)` legge una pagina pubblica.
