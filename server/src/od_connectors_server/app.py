@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
-from collections.abc import AsyncIterator, Collection, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
@@ -166,6 +167,16 @@ def _server(registry: ToolRegistry) -> Server:
     return Server("od-connectors", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
 
 
+async def _guarded(hook: Callable[[], Awaitable[None]]) -> None:
+    """Un lavoro di avvio che fallisce non ferma il server: si registra solo il tipo dell'errore."""
+    try:
+        await hook()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.warning("Lavoro di avvio fallito: %s", type(exc).__name__)
+
+
 def build_app(registrars: Mapping[str, Register], *, token: str | None = None) -> Starlette:
     registry = ToolRegistry()
     stack = AsyncExitStack()
@@ -191,8 +202,14 @@ def build_app(registrars: Mapping[str, Register], *, token: str | None = None) -
                     "OD_CONNECTORS_TOKEN non è impostato: il server non chiede alcuna credenziale. "
                     "Va eseguito solo su una rete interna, mai esposto su Internet."
                 )
-            async with server.session_manager.run():
-                yield
+            background = [asyncio.ensure_future(_guarded(hook)) for hook in registry.startup_hooks()]
+            try:
+                async with server.session_manager.run():
+                    yield
+            finally:  # i lavori di avvio non bloccano la partenza e si fermano con il server
+                for task in background:
+                    task.cancel()
+                await asyncio.gather(*background, return_exceptions=True)
 
     app.router.lifespan_context = lifespan
     app.router.routes.insert(0, Route("/healthz", _healthz, methods=["GET"]))

@@ -112,3 +112,14 @@ def test_public_url_accepts_public_addresses():
 @pytest.mark.parametrize("bad", ["http://１２７.０.０.１/", "http://127。0。0。1/", "http://ＬＯＣＡＬＨＯＳＴ/"])
 def test_public_url_normalises_the_host_before_checking(bad):
     assert reason(PublicUrl, bad) == R_INTERNAL
+
+
+@pytest.mark.parametrize("bad", ["٠٧٢٠٠٦", "０７２００６", "07200٦"])  # cifre arabo-indiche, a larghezza piena
+def test_cod_comune_refuses_non_ascii_digits(bad):
+    assert reason(CodComune, bad) == R_COMUNE
+    assert reason(CodiceIstat, bad) == R_ISTAT
+
+
+@pytest.mark.parametrize("bad", ["١٦", "٠٧٢"])
+def test_codice_istat_refuses_non_ascii_digits(bad):
+    assert reason(CodiceIstat, bad) == R_ISTAT

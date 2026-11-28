@@ -12,6 +12,7 @@ directly by the MCP tool layer.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 from typing import Any, Literal
@@ -177,12 +178,32 @@ def overpass_endpoints() -> list[str]:
     return [primary] + [u for u in OVERPASS_FALLBACK_URLS if u != primary]
 
 
+class OverpassTooLarge(OverpassError):
+    """La risposta di Overpass supera il tetto in byte: si smette di leggerla."""
+
+
+async def _read_json_capped(resp: httpx.Response, max_bytes: int | None) -> dict[str, Any]:
+    if max_bytes is None:
+        await resp.aread()
+        return resp.json()
+    declared = resp.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > max_bytes:
+        raise OverpassTooLarge("risposta troppo grande")
+    body = bytearray()
+    async for chunk in resp.aiter_bytes():
+        body += chunk
+        if len(body) > max_bytes:
+            raise OverpassTooLarge("risposta troppo grande")
+    return json.loads(bytes(body))
+
+
 async def overpass_post(
     query: str,
     *,
     timeout: float = 30.0,
     backoff_base: float = 4.0,
     max_retries: int = _OVERPASS_MAX_RETRIES,
+    max_bytes: int | None = None,
 ) -> list[dict[str, Any]]:
     """POST a Overpass con rotazione degli endpoint a ogni fallimento.
 
@@ -198,6 +219,9 @@ async def overpass_post(
 
     In rete sana non cambia nulla: il primo mirror raggiungibile risponde e si
     esce al primo tentativo.
+
+    Con ``max_bytes`` il corpo si legge in streaming e, oltre il tetto (byte già
+    decodificati), la lettura si ferma con ``OverpassTooLarge``.
     """
     last = ""
     endpoints = overpass_endpoints()
@@ -207,9 +231,13 @@ async def overpass_post(
         for attempt in range(attempts):
             endpoint = endpoints[attempt % len(endpoints)]
             try:
-                resp = await client.post(
-                    endpoint, data={"data": query}, timeout=httpx_timeout
-                )
+                async with client.stream(
+                    "POST", endpoint, data={"data": query}, timeout=httpx_timeout
+                ) as resp:
+                    if resp.status_code not in _OVERPASS_RETRYABLE:
+                        resp.raise_for_status()
+                        return (await _read_json_capped(resp, max_bytes)).get("elements", [])
+                    status = resp.status_code
             except httpx.HTTPError as exc:
                 last = f"transport: {type(exc).__name__}"
                 log.warning(
@@ -217,19 +245,15 @@ async def overpass_post(
                     last, endpoint,
                 )
                 continue  # host morto: nessuno sleep, prova subito il mirror dopo
-            if resp.status_code in _OVERPASS_RETRYABLE:
-                last = f"HTTP {resp.status_code}"
-                # Sleep solo se NON c'è un altro mirror su cui ruotare (un solo
-                # endpoint): altrimenti il prossimo giro tocca già un host diverso.
-                if len(endpoints) == 1 and attempt + 1 < attempts:
-                    delay = backoff_base * (attempt + 1)
-                    log.warning("Overpass %s su %s — retry in %.1fs", last, endpoint, delay)
-                    await asyncio.sleep(delay)
-                else:
-                    log.warning("Overpass %s su %s — ruoto al mirror successivo", last, endpoint)
-                continue
-            resp.raise_for_status()
-            return resp.json().get("elements", [])
+            last = f"HTTP {status}"
+            # Sleep solo se NON c'è un altro mirror su cui ruotare (un solo
+            # endpoint): altrimenti il prossimo giro tocca già un host diverso.
+            if len(endpoints) == 1 and attempt + 1 < attempts:
+                delay = backoff_base * (attempt + 1)
+                log.warning("Overpass %s su %s — retry in %.1fs", last, endpoint, delay)
+                await asyncio.sleep(delay)
+            else:
+                log.warning("Overpass %s su %s — ruoto al mirror successivo", last, endpoint)
     raise OverpassError(
         f"Overpass non disponibile su {len(endpoints)} mirror dopo {attempts} tentativi ({last})"
     )

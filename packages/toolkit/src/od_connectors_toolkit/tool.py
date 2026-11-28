@@ -264,6 +264,14 @@ class ToolRegistry:
 
     def __init__(self) -> None:
         self._entries: dict[str, _Entry] = {}
+        self._startup: list[Callable[[], Awaitable[None]]] = []
+
+    def on_startup(self, hook: Callable[[], Awaitable[None]]) -> None:
+        """Un lavoro da avviare in background quando il server parte (ad esempio scaldare una cache)."""
+        self._startup.append(hook)
+
+    def startup_hooks(self) -> tuple[Callable[[], Awaitable[None]], ...]:
+        return tuple(self._startup)
 
     def add(self, tool: Tool, handler: Callable[[dict[str, Any]], Awaitable[CallToolResult]]) -> None:
         if tool.name in self._entries:

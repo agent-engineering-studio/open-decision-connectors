@@ -396,3 +396,15 @@ async def test_structured_content_equals_the_text():
     result = await call(server, {"operazione": "cerca", "testo": "x"})
     assert result.structured_content == json.loads(result.content[0].text)
     assert result.structured_content["1"] == "uno" and result.structured_content["d"] == "2026-11-01"
+
+
+def test_startup_hooks_are_kept_in_order():
+    registry = ToolRegistry()
+
+    async def first(): ...
+    async def second(): ...
+
+    assert registry.startup_hooks() == ()
+    registry.on_startup(first)
+    registry.on_startup(second)
+    assert registry.startup_hooks() == (first, second)

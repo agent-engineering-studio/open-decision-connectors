@@ -78,27 +78,110 @@ async def test_osm_cerca_without_results(monkeypatch, registry):
     assert data["risultati"] == [] and data["source_url"] == "https://www.openstreetmap.org/"
 
 
-async def test_osm_dettaglio(monkeypatch, registry):
+def _ring(n, lon0=16.0, lat0=41.0, r=0.5):
+    """Un anello chiuso di n vertici (n-1 distinti) su un cerchio: tanti vertici, forma semplice."""
+    import math
+    pts = [{"lat": lat0 + r * math.sin(2 * math.pi * i / (n - 1)), "lon": lon0 + r * math.cos(2 * math.pi * i / (n - 1))}
+           for i in range(n - 1)]
+    return pts + [pts[0]]
+
+
+def _way(n, **tags):
+    return [{"type": "way", "id": 5, "tags": {"name": "Zona", "landuse": "industrial", "note": "x" * 50, **tags},
+             "geometry": _ring(n)}]
+
+
+def _fake_overpass(elements, seen=None):
+    async def overpass(query, **kwargs):
+        if seen is not None:
+            seen.update(query=query, **kwargs)
+        return elements
+
+    return overpass
+
+
+async def test_osm_dettaglio_is_a_summary_by_default(monkeypatch, registry):
     seen = {}
-    feature = {"type": "Feature", "properties": {"name": "Zona", "osm_type": "way", "osm_id": 5},
-               "geometry": {"type": "Point", "coordinates": [16.8, 41.1]}}
-
-    async def get_zone(osm_type, osm_id):
-        seen.update(osm_type=osm_type, osm_id=osm_id)
-        return feature
-
-    monkeypatch.setattr(zones, "get_zone", get_zone)
+    monkeypatch.setattr(zones, "_overpass", _fake_overpass(_way(500), seen))
     result = await call(registry, operazione="dettaglio", osm_type="way", osm_id=5)
     assert not result.is_error, text(result)
-    assert seen == {"osm_type": "way", "osm_id": 5}
+    assert seen["query"].endswith("way(5);out geom;") and seen["max_bytes"] == mcp_tools.MAX_OVERPASS_BYTES
     data = result.structured_content
-    assert data["feature"] == feature and data["nome"] == "Zona"
+    assert "feature" not in data and "geometria" not in data
+    assert data["nome"] == "Zona" and data["osm_type"] == "way" and data["osm_id"] == 5
+    assert data["tipo_geometria"] == "Polygon" and data["vertici"] == 500
+    assert data["tag"] == {"name": "Zona", "landuse": "industrial"}  # solo i tag d'interesse
+    south, west, north, east = data["bbox"]
+    assert 40.49 < south < 40.51 and 41.49 < north < 41.51 and 15.49 < west < 15.51 and 16.49 < east < 16.51
+    assert abs(data["centroide"]["lat"] - 41.0) < 0.01 and abs(data["centroide"]["lon"] - 16.0) < 0.01
+    assert data["area_m2"] > 1e9
     assert data["source_label"] == "OpenStreetMap (ODbL)"
     assert data["source_url"] == "https://www.openstreetmap.org/way/5" and data["measured_at"] is None
 
 
+async def test_osm_dettaglio_point_has_no_area(monkeypatch, registry):
+    node = [{"type": "node", "id": 9, "lat": 41.1, "lon": 16.8, "tags": {"name": "Pino", "place": "quarter"}}]
+    monkeypatch.setattr(zones, "_overpass", _fake_overpass(node))
+    data = (await call(registry, operazione="dettaglio", osm_type="node", osm_id=9)).structured_content
+    assert data["tipo_geometria"] == "Point" and data["vertici"] == 1 and data["area_m2"] is None
+    assert data["centroide"] == {"lat": 41.1, "lon": 16.8}
+
+
+async def test_osm_dettaglio_huge_polygon_geometry_is_simplified(monkeypatch, registry):
+    monkeypatch.setattr(zones, "_overpass", _fake_overpass(_way(150_000)))
+    result = await call(registry, operazione="dettaglio", osm_type="way", osm_id=5, geometria=True)
+    assert not result.is_error, text(result)
+    data = result.structured_content
+    assert data["vertici"] == 150_000 and data["semplificata"] is True
+    geom = data["geometria"]
+    ring = geom["coordinates"][0]
+    assert geom["type"] == "Polygon" and 4 <= len(ring) <= 2000 and ring[0] == ring[-1]
+    assert data["vertici_geometria"] == len(ring)
+    assert len(text(result)) < 200_000
+
+
+async def test_osm_dettaglio_huge_multipolygon_is_capped_in_total(monkeypatch, registry):
+    members = [{"type": "way", "role": "outer", "geometry": _ring(60_000, lon0=16.0 + 2 * i, lat0=41.0)}
+               for i in range(3)]
+    rel = [{"type": "relation", "id": 7, "tags": {"name": "Grande", "boundary": "administrative"},
+            "members": members}]
+    monkeypatch.setattr(zones, "_overpass", _fake_overpass(rel))
+    data = (await call(registry, operazione="dettaglio", osm_type="relation", osm_id=7,
+                       geometria=True)).structured_content
+    assert data["tipo_geometria"] == "MultiPolygon" and data["vertici"] == 180_000
+    total = sum(len(r) for poly in data["geometria"]["coordinates"] for r in poly)
+    assert total <= 2000 and data["vertici_geometria"] == total and data["semplificata"] is True
+
+
+async def test_osm_dettaglio_small_geometry_is_not_marked_simplified(monkeypatch, registry):
+    monkeypatch.setattr(zones, "_overpass", _fake_overpass(_way(50)))
+    data = (await call(registry, operazione="dettaglio", osm_type="way", osm_id=5,
+                       geometria=True)).structured_content
+    assert data["semplificata"] is False and len(data["geometria"]["coordinates"][0]) == 50
+
+
+async def test_osm_dettaglio_response_too_large_is_an_italian_error(monkeypatch, registry, httpx_mock):
+    monkeypatch.setattr(mcp_tools, "MAX_OVERPASS_BYTES", 1000)
+    httpx_mock.add_response(url=osm_client.overpass_endpoints()[0],
+                            json={"elements": [{"type": "node", "id": 1, "tags": {"name": "x" * 5000}}]})
+    result = await call(registry, operazione="dettaglio", osm_type="node", osm_id=1)
+    assert result.is_error and text(result) == (
+        "L'elemento OpenStreetMap è troppo grande per essere letto: scegline uno più piccolo.")
+
+
+async def test_overpass_post_stops_reading_at_the_cap(httpx_mock):
+    httpx_mock.add_response(url=osm_client.overpass_endpoints()[0], content=b'{"elements": [' + b"1," * 5000 + b"1]}")
+    with pytest.raises(osm_client.OverpassTooLarge):
+        await osm_client.overpass_post("[out:json];node(1);out;", max_bytes=1000)
+
+
+async def test_overpass_post_without_cap_still_parses(httpx_mock):
+    httpx_mock.add_response(url=osm_client.overpass_endpoints()[0], json={"elements": [{"id": 1}]})
+    assert await osm_client.overpass_post("[out:json];node(1);out;") == [{"id": 1}]
+
+
 async def test_osm_dettaglio_not_found(monkeypatch, registry):
-    async def get_zone(osm_type, osm_id):
+    async def get_zone(osm_type, osm_id, **kwargs):
         return None
 
     monkeypatch.setattr(zones, "get_zone", get_zone)

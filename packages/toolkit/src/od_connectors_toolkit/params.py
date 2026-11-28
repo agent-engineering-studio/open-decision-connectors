@@ -24,8 +24,8 @@ class ParamReason(ValueError):
     """L'unico errore di validazione il cui testo può comparire nei messaggi: un motivo fisso, scritto qui."""
 
 
-_COD_COMUNE = re.compile(r"^\d{6}$")
-_CODICE_ISTAT = re.compile(r"^\d{2}$|^\d{3}$|^\d{6}$")
+_COD_COMUNE = re.compile(r"[0-9]{6}", re.ASCII)
+_CODICE_ISTAT = re.compile(r"[0-9]{2}|[0-9]{3}|[0-9]{6}", re.ASCII)
 
 
 def _stripped(value: Any, reason: str) -> str:
@@ -92,8 +92,8 @@ def _testo(value: Any) -> str:
     return text
 
 
-CodComune = Annotated[str, Field(pattern=r"^\d{6}$"), BeforeValidator(_cod_comune)]
-CodiceIstat = Annotated[str, Field(pattern=r"^\d{2}$|^\d{3}$|^\d{6}$"), BeforeValidator(_codice_istat)]
+CodComune = Annotated[str, Field(pattern=r"^[0-9]{6}$"), BeforeValidator(_cod_comune)]
+CodiceIstat = Annotated[str, Field(pattern=r"^(?:[0-9]{2}|[0-9]{3}|[0-9]{6})$"), BeforeValidator(_codice_istat)]
 Lat = Annotated[float, Field(ge=-90, le=90), BeforeValidator(_lat)]
 Lon = Annotated[float, Field(ge=-180, le=180), BeforeValidator(_lon)]
 PublicUrl = Annotated[str, Field(max_length=2048), BeforeValidator(_public_url)]

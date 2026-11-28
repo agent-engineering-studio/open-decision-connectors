@@ -38,7 +38,10 @@ scende fino a 3 anni prima.
 ## centriditalia
 Il codice ISTAT sceglie il livello: 6 cifre comune, 3 provincia, 2 regione. `cerca(codice_istat, limit 1-50)`,
 `dettaglio(centro_id)` (serie delle rilevazioni), `accoglienza(codice_istat)` (capienza, presenze e costo medio
-dall'ultima rilevazione di ogni centro). Il primo uso scarica i CSV in un mirror locale.
+dall'ultima rilevazione di ogni centro). I CSV si scaricano in un mirror locale (circa 20 MB) in background
+all'avvio del server; finché non c'è lo strumento risponde «Dati in preparazione, riprova tra poco.». Un mirror
+scaduto (7 giorni) si serve com'è mentre si rinnova, e se il rinnovo fallisce resta quello vecchio. Il file sta in
+`CENTRIDITALIA_DB_PATH` (da mettere su un volume).
 
 ## opencoesione
 `cerca(codice_istat, tema?, limit 1-50)`, `dettaglio(clp)`, `totali(codice_istat)`. Un tema fuori elenco dà
@@ -49,7 +52,9 @@ dall'ultima rilevazione di ogni centro). Il primo uso scarica i CSV in un mirror
 `progetti` vuoto e una `nota`), `dettaglio(progetto_id)`.
 
 ## osm
-`cerca(testo, limit 1-10)`, `dettaglio(osm_type node|way|relation, osm_id)`, `profilo(lat, lon, tipo
+`cerca(testo, limit 1-10)`, `dettaglio(osm_type node|way|relation, osm_id, geometria? falso)` (riassunto: nome, tag, riquadro, centro, area,
+numero di vertici; con `geometria` anche la geometria semplificata a 2000 vertici al massimo; la risposta di Overpass
+si legge fino a 5 MiB), `profilo(lat, lon, tipo
 commerciale|turistico|trasporti, raggio_m 100-5000, predefinito 1500)`: conteggi dei punti d'interesse attorno al punto.
 
 ## census

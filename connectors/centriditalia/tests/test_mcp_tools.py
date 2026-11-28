@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import AsyncExitStack
 
 import pytest
@@ -16,6 +17,13 @@ ROW = {"centro_id": "189440", "centro_denominazione": "BASILIADE", "capienza": 6
 def envelope(results=None, **extra):
     return {"results": results if results is not None else [ROW], "count": 1, "source_url": CSV,
             "licenza": "CC-BY 4.0", "refreshed_at": "1764000000.0", **extra}
+
+
+@pytest.fixture(autouse=True)
+def fresh_mirror(monkeypatch):
+    """Di norma il mirror c'è ed è fresco; i test del primo avvio lo cambiano."""
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "fresh")
+    monkeypatch.setattr(mcp_tools, "_warmup", mcp_tools._Warmup())
 
 
 @pytest.fixture
@@ -135,3 +143,107 @@ async def test_centriditalia_source_failure_is_fixed(monkeypatch, registry):
     monkeypatch.setattr(CentriDItaliaClient, "search_centri", search_centri)
     result = await call(registry, operazione="cerca", codice_istat="072006")
     assert result.is_error and text(result) == "Centri d'Italia non ha risposto in modo utilizzabile."
+
+
+@pytest.fixture
+def refreshes(monkeypatch):
+    """Registra i tentativi di scaricare il mirror (senza rete)."""
+    calls = []
+
+    async def ensure_ready(self, *, force=False):
+        calls.append(force)
+        return {}
+
+    monkeypatch.setattr(CentriDItaliaClient, "ensure_ready", ensure_ready)
+    return calls
+
+
+@pytest.mark.parametrize("arguments", [
+    {"operazione": "cerca", "codice_istat": "072006"},
+    {"operazione": "dettaglio", "centro_id": "189440"},
+    {"operazione": "accoglienza", "codice_istat": "072006"},
+])
+async def test_cold_start_answers_preparing_and_warms_in_the_background(monkeypatch, registry, refreshes,
+                                                                        arguments):
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "missing")
+
+    async def query(self, **kwargs):
+        raise AssertionError("senza mirror non si interroga nulla")
+
+    monkeypatch.setattr(CentriDItaliaClient, "search_centri", query)
+    result = await call(registry, **arguments)
+    assert result.is_error and text(result) == "Dati in preparazione, riprova tra poco."
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert refreshes == [False]  # il lavoro è partito, in background
+
+
+async def test_cold_start_does_not_start_two_downloads(monkeypatch, registry):
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "missing")
+    release = asyncio.Event()
+    started = []
+
+    async def ensure_ready(self, *, force=False):
+        started.append(1)
+        await release.wait()
+
+    monkeypatch.setattr(CentriDItaliaClient, "ensure_ready", ensure_ready)
+    for _ in range(3):
+        result = await call(registry, operazione="cerca", codice_istat="072006")
+        assert result.is_error and "in preparazione" in text(result)
+    await asyncio.sleep(0)
+    assert started == [1]
+    release.set()
+    await mcp_tools._warmup.task
+
+
+async def test_stale_mirror_is_served_while_it_refreshes(monkeypatch, registry, refreshes):
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "stale")
+
+    async def search_centri(self, **kwargs):
+        return envelope()
+
+    monkeypatch.setattr(CentriDItaliaClient, "search_centri", search_centri)
+    result = await call(registry, operazione="cerca", codice_istat="072006")
+    assert not result.is_error and result.structured_content["conteggio"] == 1
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    assert refreshes == [False]
+
+
+async def test_fresh_mirror_starts_no_download(registry, refreshes, monkeypatch):
+    async def search_centri(self, **kwargs):
+        return envelope()
+
+    monkeypatch.setattr(CentriDItaliaClient, "search_centri", search_centri)
+    assert not (await call(registry, operazione="cerca", codice_istat="072006")).is_error
+    await asyncio.sleep(0)
+    assert refreshes == []
+
+
+async def test_failed_warmup_is_not_retried_at_every_call(monkeypatch, registry):
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "missing")
+    attempts = []
+
+    async def ensure_ready(self, *, force=False):
+        attempts.append(1)
+        raise CentriDItaliaError("segreto")
+
+    monkeypatch.setattr(CentriDItaliaClient, "ensure_ready", ensure_ready)
+    await call(registry, operazione="cerca", codice_istat="072006")
+    await mcp_tools._warmup.task
+    for _ in range(3):
+        result = await call(registry, operazione="cerca", codice_istat="072006")
+        assert result.is_error and text(result) == "Dati in preparazione, riprova tra poco."
+    await asyncio.sleep(0)
+    assert attempts == [1]  # dopo un fallimento si aspetta prima di riprovare
+
+
+async def test_startup_hook_starts_the_warmup(monkeypatch, refreshes):
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "missing")
+    reg = ToolRegistry()
+    mcp_tools.register_tools(reg, AsyncExitStack())
+    (hook,) = reg.startup_hooks()
+    await hook()  # non aspetta il download: ritorna subito
+    await mcp_tools._warmup.task
+    assert refreshes == [False]

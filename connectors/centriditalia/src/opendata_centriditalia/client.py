@@ -115,9 +115,13 @@ class CentriDItaliaClient:
 
     _build_lock = asyncio.Lock()
 
-    def __init__(self, db_path: str | None = None, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(
+        self, db_path: str | None = None, timeout: float = DEFAULT_TIMEOUT, *, offline: bool = False
+    ) -> None:
+        """``offline``: non scarica mai nulla (usa il mirror che c'è, anche scaduto; senza mirror dà errore)."""
         self._db_path = db_path or _default_db_path()
         self._timeout = timeout
+        self._offline = offline
         self._http: httpx.AsyncClient | None = None
 
     async def __aenter__(self) -> "CentriDItaliaClient":
@@ -156,18 +160,37 @@ class CentriDItaliaClient:
         except (TypeError, ValueError):
             return True
 
+    def mirror_state(self) -> str:
+        """``fresh`` (si usa com'è), ``stale`` (c'è ma è oltre il TTL) o ``missing`` (assente o di altra versione)."""
+        meta = self._meta()
+        if not meta or meta.get("version") != VERSION:
+            return "missing"
+        return "stale" if self._is_stale() else "fresh"
+
     async def ensure_ready(self, *, force: bool = False) -> dict[str, Any]:
-        """Garantisce un mirror aggiornato; lo (ri)costruisce se serve. Ritorna refresh_info."""
+        """Garantisce un mirror aggiornato; lo (ri)costruisce se serve. Ritorna refresh_info.
+
+        Se il rinnovo fallisce ma un mirror utilizzabile c'è già (anche scaduto) si continua a usare quello; solo
+        senza mirror l'errore arriva a chi chiama. In modo ``offline`` non si scarica mai.
+        """
+        if self._offline:
+            if self.mirror_state() == "missing":
+                raise CentriDItaliaError("Mirror non pronto: i dati non sono ancora stati scaricati.")
+            return self.refresh_info()
         if not force and not self._is_stale():
             return self.refresh_info()
         async with self._build_lock:
             if not force and not self._is_stale():  # ricontrollo dopo il lock
                 return self.refresh_info()
             sources: dict[str, str] = {}
-            for name, spec in DATASETS.items():
-                sources[name] = await self._download(spec["url"])
             try:
+                for name, spec in DATASETS.items():
+                    sources[name] = await self._download(spec["url"])
                 await asyncio.to_thread(self._build, sources)
+            except (CentriDItaliaError, OSError, sqlite3.Error) as exc:
+                if self.mirror_state() == "missing":
+                    raise
+                log.warning("Rinnovo del mirror fallito (%s): si usa il mirror precedente", type(exc).__name__)
             finally:
                 for path in sources.values():
                     try:

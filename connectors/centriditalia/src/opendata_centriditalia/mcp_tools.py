@@ -2,11 +2,19 @@
 
 I dati vengono da un mirror locale dei CSV dell'indirizzo fisso scelto dalla libreria: chi chiama non passa
 indirizzi. Si espongono solo dati aggregati per centro.
+
+Il mirror (circa 20 MB) non si costruisce dentro una chiamata: all'avvio del server parte un lavoro in
+background (``registry.on_startup``) che lo scarica; finché non c'è, lo strumento risponde «dati in
+preparazione». Un mirror scaduto si serve com'è mentre si rinnova, e se il rinnovo fallisce resta quello
+vecchio. Il percorso del file si sceglie con ``CENTRIDITALIA_DB_PATH`` (in compose va su un volume).
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import re
+import time
 from contextlib import AsyncExitStack
 from typing import Annotated, Any
 
@@ -27,6 +35,9 @@ from opendata_centriditalia import LICENZA, CentriDItaliaClient, CentriDItaliaEr
 
 __all__ = ["register_tools"]
 
+log = logging.getLogger("opendata-centriditalia.tools")
+RETRY_SECONDS = 300  # dopo un rinnovo fallito si aspetta prima di riprovare
+E_PREPARING = "Dati in preparazione, riprova tra poco."
 LABEL = "Centri d'Italia (openpolis)"
 E_SOURCE = "Centri d'Italia non ha risposto in modo utilizzabile."
 _CENTRO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
@@ -62,6 +73,48 @@ class Accoglienza(_Params):
     codice_istat: CodiceIstat
 
 
+class _Warmup:
+    """Il rinnovo del mirror in background: uno solo alla volta, e dopo un fallimento una pausa."""
+
+    def __init__(self) -> None:
+        self.task: asyncio.Task[None] | None = None
+        self.retry_at = 0.0
+
+    def kick(self) -> None:
+        if (self.task is not None and not self.task.done()) or time.monotonic() < self.retry_at:
+            return
+        self.task = asyncio.get_running_loop().create_task(self._run())
+
+    async def _run(self) -> None:
+        try:
+            async with CentriDItaliaClient() as c:
+                await c.ensure_ready()
+                ok = c.mirror_state() == "fresh"
+        except Exception as exc:  # il lavoro non deve mai far cadere il server
+            log.warning("Mirror di Centri d'Italia non pronto: %s", type(exc).__name__)
+            ok = False
+        if not ok:
+            self.retry_at = time.monotonic() + RETRY_SECONDS
+
+
+_warmup = _Warmup()
+
+
+async def _start_warmup() -> None:
+    _warmup.kick()  # ritorna subito: il download non ferma l'avvio
+
+
+def _client() -> CentriDItaliaClient:
+    """Un client che non scarica mai: se il mirror manca risponde «in preparazione», se è scaduto lo rinnova a parte."""
+    client = CentriDItaliaClient(offline=True)
+    state = client.mirror_state()
+    if state != "fresh":
+        _warmup.kick()
+    if state == "missing":
+        raise ToolError(E_PREPARING)
+    return client
+
+
 def _territorio(codice: str) -> tuple[str, dict[str, str]]:
     """Il livello e l'argomento della libreria per un codice di 6 (comune), 3 (provincia) o 2 cifre (regione)."""
     if len(codice) == 6:
@@ -80,7 +133,7 @@ async def _cerca(params: BaseModel) -> dict[str, Any]:
     p: Cerca = params  # type: ignore[assignment]
     livello, kwargs = _territorio(p.codice_istat)
     try:
-        async with CentriDItaliaClient() as c:
+        async with _client() as c:
             out = await c.search_centri(limit=p.limit, **kwargs)
     except (CentriDItaliaError, httpx.HTTPError):
         raise ToolError(E_SOURCE) from None
@@ -92,7 +145,7 @@ async def _cerca(params: BaseModel) -> dict[str, Any]:
 async def _dettaglio(params: BaseModel) -> dict[str, Any]:
     p: Dettaglio = params  # type: ignore[assignment]
     try:
-        async with CentriDItaliaClient() as c:
+        async with _client() as c:
             out = await c.get_centro(p.centro_id)
     except (CentriDItaliaError, httpx.HTTPError):
         raise ToolError(E_SOURCE) from None
@@ -106,7 +159,7 @@ async def _accoglienza(params: BaseModel) -> dict[str, Any]:
     p: Accoglienza = params  # type: ignore[assignment]
     livello, kwargs = _territorio(p.codice_istat)
     try:
-        async with CentriDItaliaClient() as c:
+        async with _client() as c:
             out = await c.territorio_aggregate(**kwargs)
     except (CentriDItaliaError, httpx.HTTPError):
         raise ToolError(E_SOURCE) from None
@@ -115,6 +168,7 @@ async def _accoglienza(params: BaseModel) -> dict[str, Any]:
 
 
 def register_tools(registry: ToolRegistry, stack: AsyncExitStack) -> None:
+    registry.on_startup(_start_warmup)
     add_source_tool(
         registry,
         name="centriditalia",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import AsyncExitStack
 
@@ -273,3 +274,28 @@ def test_no_argument_value_reaches_the_logs_at_info(caplog):
     assert "CALLER-ARG" not in caplog.text and "valore-del-chiamante" not in caplog.text
     assert not [r for r in caplog.records if r.name.split(".")[0] in ("httpx", "httpcore")]
     assert "dati.esempio.it" not in caplog.text
+
+
+def test_startup_hooks_run_in_the_background_and_are_cancelled_at_shutdown():
+    events: list[str] = []
+
+    def register(registry, stack):
+        fakes.register_alfa(registry, stack)
+
+        async def slow():  # non finisce mai: il server deve partire lo stesso
+            events.append("start")
+            try:
+                await asyncio.Event().wait()
+            finally:
+                events.append("cancelled")
+
+        async def broken():
+            raise RuntimeError("segreto")
+
+        registry.on_startup(slow)
+        registry.on_startup(broken)
+
+    with TestClient(build_app({"alfa": register})) as client:
+        assert client.get("/healthz").status_code == 200
+        assert events == ["start"]
+    assert events == ["start", "cancelled"]

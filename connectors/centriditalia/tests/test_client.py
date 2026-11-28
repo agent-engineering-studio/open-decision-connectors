@@ -139,3 +139,56 @@ async def test_ensure_ready_downloads_and_builds(tmp_path, httpx_mock: HTTPXMock
     assert info["version"] == "v2026"
     assert info["rows"]["centri"] == 4
     assert os.path.exists(db)
+
+
+# ─────────────── mirror: stale su rifiuto del refresh, modo «offline» ───────────────
+
+
+def _age(db: str, seconds: float) -> None:
+    import sqlite3
+    import time
+
+    conn = sqlite3.connect(db)
+    conn.execute("UPDATE _meta SET value = ? WHERE key = 'refreshed_at'", (str(time.time() - seconds),))
+    conn.commit()
+    conn.close()
+
+
+def test_mirror_state(tmp_path) -> None:
+    missing = CentriDItaliaClient(db_path=os.path.join(str(tmp_path), "nope.sqlite"))
+    assert missing.mirror_state() == "missing"
+    c = _client_with_mirror(str(tmp_path))
+    assert c.mirror_state() == "fresh"
+    _age(c._db_path, 10 * 24 * 3600)
+    assert c.mirror_state() == "stale"
+
+
+async def test_failed_refresh_serves_the_stale_mirror(tmp_path, httpx_mock: HTTPXMock) -> None:
+    c = _client_with_mirror(str(tmp_path))
+    _age(c._db_path, 10 * 24 * 3600)
+    httpx_mock.add_response(status_code=503, is_reusable=True)
+    async with CentriDItaliaClient(db_path=c._db_path) as live:
+        info = await live.ensure_ready()  # il rinnovo fallisce: resta il mirror vecchio
+        assert info["version"] == "v2026" and live.mirror_state() == "stale"
+        assert (await live.search_centri(comune_codice_istat="066049"))["count"] == 3
+
+
+async def test_failed_download_without_a_mirror_still_raises(tmp_path, httpx_mock: HTTPXMock) -> None:
+    from opendata_centriditalia import CentriDItaliaError
+
+    httpx_mock.add_response(status_code=503, is_reusable=True)
+    async with CentriDItaliaClient(db_path=os.path.join(str(tmp_path), "nuovo.sqlite")) as c:
+        with pytest.raises(CentriDItaliaError):
+            await c.ensure_ready()
+
+
+async def test_offline_client_never_downloads(tmp_path) -> None:
+    from opendata_centriditalia import CentriDItaliaError
+
+    c = _client_with_mirror(str(tmp_path))
+    _age(c._db_path, 10 * 24 * 3600)
+    async with CentriDItaliaClient(db_path=c._db_path, offline=True) as off:  # nessuna risposta simulata: la rete romperebbe
+        assert (await off.search_centri(comune_codice_istat="066049"))["count"] == 3
+    async with CentriDItaliaClient(db_path=os.path.join(str(tmp_path), "nuovo.sqlite"), offline=True) as off:
+        with pytest.raises(CentriDItaliaError):
+            await off.search_centri(comune_codice_istat="066049")

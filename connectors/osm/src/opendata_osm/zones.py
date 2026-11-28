@@ -24,12 +24,12 @@ from typing import Any, Literal
 
 from cachetools import TTLCache
 
-from .client import OverpassError, geocode
+from .client import OverpassError, OverpassTooLarge, geocode
 from .client import overpass_post as _overpass
 from .geojson import feature_area_m2, overpass_to_features
 from .settings import osm_settings as settings
 
-__all__ = ["OverpassError", "ZonaTipo", "ZONA_TIPI", "lookup_comune", "list_zones", "get_zone"]
+__all__ = ["OverpassError", "OverpassTooLarge", "ZonaTipo", "ZONA_TIPI", "lookup_comune", "list_zones", "get_zone"]
 
 log = logging.getLogger("opendata-core.osm.zones")
 
@@ -269,14 +269,20 @@ async def _nominatim_fallback(zona_tipo: str, comune_nome: str) -> list[dict[str
     return out
 
 
-async def get_zone(osm_type: str, osm_id: int | str) -> dict[str, Any] | None:
-    """Geometria GeoJSON completa di una singola zona (Feature), o None."""
+async def get_zone(
+    osm_type: str, osm_id: int | str, *, max_bytes: int | None = None
+) -> dict[str, Any] | None:
+    """Geometria GeoJSON completa di una singola zona (Feature), o None.
+
+    Con ``max_bytes`` la risposta di Overpass si legge con un tetto (``OverpassTooLarge`` oltre).
+    """
     t = osm_type.strip().lower()
     if t not in {"way", "relation", "node"}:
         raise ValueError("osm_type deve essere way|relation|node")
     oid = int(str(osm_id).split("/")[-1])
     query = f"[out:json][timeout:{_OVERPASS_TIMEOUT}];{t}({oid});out geom;"
-    elements = await _overpass(query, timeout=_OVERPASS_TIMEOUT)
+    extra = {} if max_bytes is None else {"max_bytes": max_bytes}
+    elements = await _overpass(query, timeout=_OVERPASS_TIMEOUT, **extra)
     features = overpass_to_features(elements)
     return features[0] if features else None
 
