@@ -29,10 +29,10 @@ dev = [
     "ruff>=0.6",
 ]
 
-# TEMPORARY: local path until the repositories are published
+# Until opendata-ckan and opendata-osm are on PyPI, resolve them from their repositories.
 [tool.uv.sources]
-opendata-ckan = { path = "../opendata-ckan" }
-opendata-osm = { path = "../opendata-osm" }
+opendata-ckan = { git = "https://github.com/agent-engineering-studio/opendata-ckan", rev = "2c4b37b8419dbe9f5e044112356a4d1a152faf7d" }
+opendata-osm = { git = "https://github.com/agent-engineering-studio/opendata-osm", rev = "0552f02ebdce6db0a0de0b94c0e53e53610a6b20" }
 
 [tool.ruff]
 line-length = 100
