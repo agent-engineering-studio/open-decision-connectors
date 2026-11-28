@@ -32,6 +32,14 @@ uv run ruff check
 uv run pytest
 ```
 
+## Releasing
+
+Pushing a tag `vX.Y.Z` that matches the version in `pyproject.toml` runs
+`.github/workflows/release.yml`: tests, build, publication to PyPI through trusted publishing
+(no token in the repository) and a GitHub release. It needs, once, a pending publisher on
+pypi.org for the project `opendata-opendatasoft`: owner `agent-engineering-studio`, repository
+`opendata-opendatasoft`, workflow `release.yml`, environment `pypi`.
+
 ## Provenance
 
 Extracted from opendata-ai's `opendata_core.opendatasoft` at commit 71c8346.
