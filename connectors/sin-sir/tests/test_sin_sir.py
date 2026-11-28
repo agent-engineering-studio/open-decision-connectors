@@ -16,7 +16,7 @@ async def test_contamination_at_combina_sin_e_sir(monkeypatch) -> None:
 
     async with SinSirClient() as c:
         monkeypatch.setattr(c, "_sin_at", _sin)
-        monkeypatch.setattr(c, "_procedimenti_comune", _proc)
+        monkeypatch.setattr(c, "procedimenti_comune", _proc)
         info = await c.contamination_at(40.49, 17.24, "073027")
 
     assert isinstance(info, ContaminationInfo)
@@ -34,7 +34,7 @@ async def test_contamination_at_procedimenti_ma_nessuno_contaminato(monkeypatch)
 
     async with SinSirClient() as c:
         monkeypatch.setattr(c, "_sin_at", _sin)
-        monkeypatch.setattr(c, "_procedimenti_comune", _proc)
+        monkeypatch.setattr(c, "procedimenti_comune", _proc)
         info = await c.contamination_at(1.0, 2.0, "x")
 
     assert info is not None and info.contaminato is False
@@ -47,7 +47,7 @@ async def test_contamination_at_failsafe_entrambe_giu(monkeypatch) -> None:
 
     async with SinSirClient() as c:
         monkeypatch.setattr(c, "_sin_at", _boom)
-        monkeypatch.setattr(c, "_procedimenti_comune", _boom)
+        monkeypatch.setattr(c, "procedimenti_comune", _boom)
         assert await c.contamination_at(1.0, 2.0, "x") is None
 
 

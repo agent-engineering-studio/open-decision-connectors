@@ -93,6 +93,15 @@ _COVERAGE: dict[str, dict[str, str]] = {
 }
 
 
+def _service_url(slug: str | None) -> str | None:
+    """L'indirizzo che l'adattatore del provider interroga (letto dal modulo: segue ``PPTR_*``/``PPR_*``)."""
+    if slug == "puglia":
+        return _puglia.PPTR_IDENTIFY_URL
+    if slug == "sardegna":
+        return _sardegna.WFS_URL
+    return None
+
+
 def _norm(text: str) -> str:
     """Normalizza per il match nome-regione → slug: minuscolo, senza accenti/non-alnum."""
     nfkd = unicodedata.normalize("NFKD", text)
@@ -111,6 +120,8 @@ def landscape_service_status(
     copertura**: regione senza adattatore → ``queryable=False`` con stato
     ``"non rilevato"`` (mai un falso "assente"). Il consumatore (maturità)
     accetta un nome regione (anche "Regione Puglia") o uno slug provider.
+    ``service_url`` è l'indirizzo che l'adattatore interroga, ``None`` se la
+    regione non è coperta.
     """
     slug = provider.strip().lower() if provider else None
     if slug is None and regione:
@@ -121,11 +132,13 @@ def landscape_service_status(
         return {
             "queryable": False, "stato": "non rilevato",
             "regione": regione, "provider": None, "formato": None, "licenza": None,
+            "service_url": None,
         }
     return {
         "queryable": True, "stato": "interrogabile",
         "regione": meta["regione"], "provider": slug,
         "formato": meta["formato"], "licenza": meta["licenza"],
+        "service_url": _service_url(slug),
     }
 
 

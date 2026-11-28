@@ -18,6 +18,10 @@ dicono fonte, librerie, se accetta indirizzi (`accepts_urls`) e il tema.
 | `miur` | `scuole` | opendata-miur | no | servizi |
 | `salute` | `farmacie` | opendata-salute | no | servizi |
 | `wikidata` | `comune` | opendata-wikidata | no | popolazione |
+| `gtfs` | `fermate` | opendata-gtfs | sì (`feed_url`) | mobilita |
+| `landscape` | `stato`, `vincolo` | opendata-landscape | no | territorio |
+| `pug` | `zonizzazione`, `zona_punto` | opendata-pug, opendata-ckan, opendata-osm | no | territorio |
+| `sinsir` | `contaminazione`, `procedimenti` | opendata-sin-sir | no | ambiente |
 
 ## cataloghi
 `piattaforma` è `ckan`, `opendatasoft` o `socrata`; `portale` (facoltativo) è l'indirizzo del portale, altrimenti
@@ -78,6 +82,40 @@ distingue).
 Per `census`, `mef`, `miur`, `salute` e `wikidata` il codice del comune deve essere di 6 cifre, gli indirizzi sono
 fissi (li sceglie l'operatore) e le librerie scaricano con un client proprio, senza il tetto sul corpo delle
 risposte (non accettano un client iniettato); il rischio è limitato perché l'indirizzo non lo sceglie chi chiama.
+
+## gtfs
+`fermate(feed_url, limit 1-1000, predefinito 200)`: fermate del trasporto pubblico (identificativo, nome,
+coordinate) di un feed GTFS; `totale` conta tutte le fermate del feed, `fermate` ne dà al più `limit`. `feed_url` è
+un indirizzo http(s) pubblico scelto da chi chiama: il ZIP si scarica con `safe_client` (redirect compresi) e
+`CappedClient` (tetto di 20 MiB sul file scaricato). Prima di leggerlo l'archivio si controlla: al massimo 500
+voci, 32 MiB decompressi per voce e 256 MiB in totale, nomi con `..`, percorsi assoluti o `\` rifiutati, file
+cifrati rifiutati; non si estrae nulla su disco, si legge in streaming solo `stops.txt` (alla radice o in una
+sola cartella). Fermate con coordinate mancanti o fuori intervallo sono scartate.
+
+## landscape
+`stato(regione)`: il piano paesaggistico della regione (nome libero, anche «Regione Puglia») è un servizio
+interrogabile? Copre Puglia (PPTR) e Sardegna (PPR); `service_url` è l'indirizzo che l'adattatore interroga, `null`
+per le altre regioni. `vincolo(lat, lon, cod_comune)`: tutele paesaggistiche vincolanti nel punto; `{"coperto":
+false}` vale sia per «regione non coperta» sia per un errore della fonte (la libreria non li distingue: il vincolo
+è da verificare).
+
+## pug
+`zonizzazione(comune)`: il dataset di zonizzazione (PUG/PRG) del comune sul portale dati.puglia.it, senza le
+geometrie, più `numero_zone`; `zona_punto(comune, lat, lon)`: la zona omogenea (`zona`, `null` se il punto è fuori
+dalle zone) e l'attributo che la porta (`zone_key`). Dei parametri solo il nome del comune entra nella richiesta,
+come valore di `q` nella ricerca CKAN; il portale è fisso. L'indirizzo della risorsa GeoJSON lo scrive il portale
+nei metadati: ricerca, scarico e redirect passano da `safe_client` e `CappedClient`. `{"trovato": false}` vale sia
+per «non pubblicata» sia per un errore della fonte; la libreria legge al più 512 KB del GeoJSON, un file più grande
+non è interpretabile e dà lo stesso esito.
+
+## sinsir
+`contaminazione(lat, lon, cod_comune)`: il punto ricade in un Sito di Interesse Nazionale e quanti procedimenti di
+bonifica ha il comune (`contaminato`, `sin`, `sin_denominazione`, `sir_procedimenti`, `sir_contaminati`, `matrici`);
+`{"interrogabile": false}` se la fonte non risponde. `procedimenti(cod_comune)`: `{"totale", "contaminati"}`.
+
+Per `landscape`, `pug` (solo la ricerca sul portale) e `sinsir` gli indirizzi sono fissi (li sceglie l'operatore) e
+le librerie scaricano con un client proprio, senza il tetto sul corpo; il rischio è limitato perché l'indirizzo non
+lo sceglie chi chiama.
 
 ## Difese di rete
 Gli strumenti con `accepts_urls` fanno ogni richiesta (redirect compresi) con `safe_client` del toolkit, che rifiuta

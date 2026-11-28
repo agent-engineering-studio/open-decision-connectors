@@ -91,8 +91,15 @@ class SinSirClient:
         matrici = sorted({(f.get("attributes") or {}).get("matrice") for f in feats} - {None, ""})
         return True, (str(den) if den is not None else None), matrici
 
-    async def _procedimenti_comune(self, cod_comune: str) -> tuple[int, int]:
-        """Procedimenti di bonifica (SIR) nel comune → (totale, contaminati). Cache per comune."""
+    async def procedimenti_comune(self, cod_comune: str) -> tuple[int, int]:
+        """Procedimenti di bonifica (SIR) nel comune → (totale, contaminati). Cache per comune.
+
+        ``cod_comune`` è il codice ISTAT a 6 cifre (entra nella clausola ``where``: ogni altro valore dà
+        ``ValueError``). Errori di rete: ``httpx.HTTPError``.
+        """
+        if not isinstance(cod_comune, str) or not (len(cod_comune) == 6 and cod_comune.isascii()
+                                                   and cod_comune.isdigit()):
+            raise ValueError("cod_comune deve essere il codice ISTAT a 6 cifre")
         key = ("proc", self._base, cod_comune)
         if key in self._cache:
             return self._cache[key]  # type: ignore[return-value]
@@ -125,7 +132,7 @@ class SinSirClient:
             log.info("MOSAICO SIN non interrogabile a (%s,%s): %s", lat, lon, exc)
         n_proc = n_cont = 0
         try:
-            n_proc, n_cont = await self._procedimenti_comune(cod_comune)
+            n_proc, n_cont = await self.procedimenti_comune(cod_comune)
             proc_ok = True
         except (httpx.HTTPError, ValueError, KeyError) as exc:
             log.info("MOSAICO procedimenti non interrogabili per %s: %s", cod_comune, exc)
