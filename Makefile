@@ -11,3 +11,5 @@ test-offline:
 	@$(MAKE) --no-print-directory test UV_WITH="$(OFFLINE)" PYTEST_OPTS="$(OFFLINE_OPTS)"
 lint:
 	uv run ruff check .
+
+.PHONY: test test-offline lint

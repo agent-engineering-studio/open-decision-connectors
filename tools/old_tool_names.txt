@@ -1,4 +1,4 @@
-# Strumenti MCP dei server di opendata-ai (agent-engineering-studio/opendata-ai), ricavati a mano dai decoratori @mcp.tool
+# Strumenti MCP dei server di opendata-ai (agent-engineering-studio/opendata-ai), ricavati dai decoratori @mcp.tool
 # fonte: commit d2f8541 di opendata-ai (cartelle bdap-mcp-server ... web-mcp, piu ispra-mcp-server)
 # formato: <cartella del server>TAB<nome dello strumento>
 bdap-mcp-server	bdap_bilancio_comune

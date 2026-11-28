@@ -98,9 +98,12 @@ indica `dati-aperti`, `popolazione`, `territorio`).
   (dopo la decompressione) la lettura si ferma con un errore. `gtfs` ha in più i suoi tetti (file 20 MiB, 500 voci
   nell'archivio, 256 MiB decompressi, 200 000 righe di `stops.txt`, nessun percorso `..`, nessuna estrazione su
   disco). Gli altri strumenti parlano solo con indirizzi fissi scelti dall'operatore (la ricerca di `web` col SearXNG
-  dell'operatore).
+  dell'operatore). Le librerie con indirizzi fissi (census, mef, miur, salute, wikidata, bdap, landscape, sin-sir,
+  opencoesione, openpnrr, osm) usano il proprio client HTTP, senza il tetto sul corpo: l'indirizzo non lo sceglie chi
+  chiama, quindi non c'è un file arbitrario da far scaricare, e le risposte delle fonti pubbliche sono di dimensione nota.
 - Il container gira come utente non root, senza capacità aggiuntive; nei log restano solo strumento, operazione,
-  esito e tipo dell'eccezione, mai gli argomenti.
+  esito e tipo dell'eccezione, mai gli argomenti. Il server lo garantisce: dei registri delle librerie (che scrivono indirizzi, query e coordinate)
+  conserva solo nome, livello e tipo dell'eccezione, a qualunque livello di log.
 
 ## Variabili d'ambiente
 
@@ -273,6 +276,9 @@ Il «pezzo 4» del lavoro: opendata-ai smette di avviare dieci server MCP e ne c
     `opencoesione_query_local`, `opencoesione_resolve_territorio`, `osm_list_zones`, `web_search`, `web_fetch`;
   - `orchestrator/parsing.py`: `istat_get_data`; `orchestrator/programma.py`: `osm_commercial_profile`;
   - `osm_map.py`: `compose_map_from_resources`;
+  - test del backend: `tests/test_config.py` (`find_nearby_places`, `ispra_risk_indicators`, `ods_search_datasets`,
+    `opencoesione_funding_capacity`, `opencoesione_resolve_territorio`, `socrata_search_datasets`) e
+    `tests/test_synth_merge.py` (`osm_get_zone`, `web_search`): vanno aggiornati con il resto;
   - `bdap_bilancio_comune` non compare nel backend a quel commit (solo nel suo server).
 
   Con la tabella qui sotto quelle chiamate passano allo strumento nuovo; per gli strumenti senza sostituto i prompt di
@@ -337,8 +343,13 @@ dell'immagine con un controllo di `/healthz`; non pubblica né spinge nulla.
   di import sia identico all'albero d'origine allo SHA fissato. Gli alberi d'origine li prende clonando da GitHub
   (`agent-engineering-studio/<repo>`, ramo `main`, controllando lo SHA fissato), quindi gira anche su un clone fresco
   di questo repository (con la storia completa); con `SOURCES_DIR=<cartella dei cloni locali>` lavora senza rete.
+  Controlla anche, con `git ls-remote`, che ogni repository d'origine abbia ancora `main` allo SHA fissato e nessun altro
+  ramo o tag, e che `tools/sources.tsv` abbia 19 righe: è il controllo da superare prima di cancellarli. Funziona solo
+  finché i 19 repository esistono (poi la modalità GitHub dà sempre KO) o con `SOURCES_DIR` su copie locali.
 - Il codice dei 10 server di opendata-ai (ora strumenti delle librerie) è senza storia, dopo un controllo dei segreti.
-- Tutto è MIT.
+- Il codice è MIT. I dati che gli strumenti restituiscono restano sotto la licenza di ciascuna fonte: per esempio
+  OpenStreetMap è ODbL (con l'attribuzione «© OpenStreetMap contributors»), ISTAT e Centri d'Italia sono CC BY 4.0,
+  Wikidata è CC0, i portali hanno le loro (IODL, CC BY). Chi riusa i dati rispetta quelle licenze.
 - Rilascio: per tag `<distribuzione>-v<versione>` (per esempio `opendata-ckan-v0.1.0`); il tag deve corrispondere
   alla versione del `pyproject.toml` (`python tools/release_target.py <tag>`). `.github/workflows/release.yml` pubblica
   su PyPI con la pubblicazione fidata (ambiente `pypi`). Non è mai stato eseguito: nessun tag esiste.
