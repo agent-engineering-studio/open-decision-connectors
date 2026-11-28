@@ -5,11 +5,10 @@ from __future__ import annotations
 import importlib
 from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
-from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from od_connectors_toolkit import ToolRegistry
 
-Register = Callable[[MCPServer[Any], AsyncExitStack], None]
+Register = Callable[[ToolRegistry, AsyncExitStack], None]
 
 TOOL_MODULES: dict[str, str] = {}  # lo riempie il Task 9
 

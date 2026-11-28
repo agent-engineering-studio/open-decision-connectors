@@ -9,9 +9,10 @@ from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
+from mcp import types
+from mcp.server.lowlevel import Server
 from mcp.server.transport_security import TransportSecuritySettings
-from od_connectors_toolkit import MAX_OPERATIONS, TEMI
+from od_connectors_toolkit import MAX_OPERATIONS, TEMI, ToolRegistry
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -39,18 +40,21 @@ def _is_url_param(param: str) -> bool:
     return param in _URL_FIELDS or param.endswith(("_url", "_urls"))
 
 
-def _variants(schema: Any) -> list[dict[str, Any]] | None:
-    one_of = schema.get("oneOf") if isinstance(schema, dict) else None
-    if not isinstance(one_of, list) or not 1 <= len(one_of) <= MAX_OPERATIONS:
+def _operations(schema: Any) -> list[str] | None:
+    """Le operazioni dichiarate dallo schema piatto (``operazione`` con un ``enum`` da 1 a 3 nomi)."""
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    operazione = properties.get("operazione") if isinstance(properties, dict) else None
+    names = operazione.get("enum") if isinstance(operazione, dict) else None
+    if not isinstance(names, list) or not 1 <= len(names) <= MAX_OPERATIONS:
         return None
-    if not all(isinstance(v, dict) for v in one_of):
+    if not all(isinstance(n, str) for n in names):
         return None
-    return one_of
+    return names
 
 
-async def check_tools(server: MCPServer[Any], names: Collection[str]) -> list[str]:
+async def check_tools(registry: ToolRegistry, names: Collection[str]) -> list[str]:
     """I messaggi d'errore degli strumenti non conformi (lista vuota se tutto è in regola)."""
-    listed = {tool.name: tool for tool in await server.list_tools()}
+    listed = {tool.name: tool for tool in registry.list_tools()}
     errors: list[str] = []
     for name in sorted(names):
         tool = listed.get(name)
@@ -66,15 +70,15 @@ async def check_tools(server: MCPServer[Any], names: Collection[str]) -> list[st
         libraries = meta.get("libraries")
         if not isinstance(libraries, list) or not libraries:
             errors.append(E_LIBRARIES.format(name=name))
-        variants = _variants(tool.input_schema)
-        if variants is None:
+        operations = _operations(tool.input_schema)
+        if operations is None:
             errors.append(E_ONE_OF.format(name=name))
         temi = meta.get("temi")
         if not isinstance(temi, list) or not temi or not all(isinstance(t, str) and t in TEMI for t in temi):
             errors.append(E_TEMI.format(name=name, elenco=", ".join(TEMI)))
-        if variants is not None and accepts_urls is False:
-            params = [p for v in variants for p in v.get("properties", {})]
-            url_param = next((p for p in params if _is_url_param(p)), None)
+        if operations is not None and accepts_urls is False:
+            properties = tool.input_schema.get("properties", {})
+            url_param = next((p for p in properties if _is_url_param(p)), None)
             if url_param is not None:
                 errors.append(E_UNDECLARED_URL.format(name=name, param=url_param))
     return errors
@@ -119,11 +123,22 @@ async def _healthz(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
 
+def _server(registry: ToolRegistry) -> Server:
+    async def on_list_tools(ctx: Any, params: Any) -> types.ListToolsResult:
+        return types.ListToolsResult(tools=registry.list_tools())
+
+    async def on_call_tool(ctx: Any, params: types.CallToolRequestParams) -> types.CallToolResult:
+        return await registry.call_tool(params.name, params.arguments)
+
+    return Server("od-connectors", on_list_tools=on_list_tools, on_call_tool=on_call_tool)
+
+
 def build_app(registrars: Mapping[str, Register], *, token: str | None = None) -> Starlette:
-    server = MCPServer(name="od-connectors")
+    registry = ToolRegistry()
     stack = AsyncExitStack()
     for register in registrars.values():
-        register(server, stack)
+        register(registry, stack)
+    server = _server(registry)
     app = server.streamable_http_app(
         streamable_http_path="/mcp",
         stateless_http=True,
@@ -135,7 +150,7 @@ def build_app(registrars: Mapping[str, Register], *, token: str | None = None) -
     @asynccontextmanager
     async def lifespan(_: Starlette) -> AsyncIterator[None]:
         async with stack:  # si chiude anche se il controllo fallisce
-            errors = await check_tools(server, names)
+            errors = await check_tools(registry, names)
             if errors:
                 raise RuntimeError("Strumenti non conformi: " + "; ".join(errors))
             if not token:

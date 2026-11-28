@@ -5,8 +5,8 @@ from __future__ import annotations
 from contextlib import AsyncExitStack
 from typing import Any
 
-from mcp.server.mcpserver import MCPServer
-from od_connectors_toolkit import Operation, PublicUrl, add_source_tool, source_fields
+from mcp.types import CallToolResult, Tool
+from od_connectors_toolkit import Operation, PublicUrl, ToolRegistry, add_source_tool, source_fields
 from pydantic import BaseModel, ConfigDict
 
 closed: list[str] = []
@@ -38,22 +38,22 @@ async def _leggi(params: BaseModel) -> dict[str, Any]:
     return {"ok": True, **source_fields("Beta", "https://beta.esempio.it/1")}
 
 
-def register_alfa(server: MCPServer[Any], stack: AsyncExitStack) -> None:
+def register_alfa(registry: ToolRegistry, stack: AsyncExitStack) -> None:
     add_source_tool(
-        server, name="alfa", intro="Fonte alfa.",
+        registry, name="alfa", intro="Fonte alfa.",
         operations=[Operation("eco", "Ripete il testo.", Eco, _eco),
                     Operation("rotto", "Fallisce sempre.", Niente, _rotto)],
         libraries=["opendata-alfa"], accepts_urls=False, temi=["servizi"],
     )
 
 
-def register_beta(server: MCPServer[Any], stack: AsyncExitStack) -> None:
+def register_beta(registry: ToolRegistry, stack: AsyncExitStack) -> None:
     async def close() -> None:
         closed.append("beta")
 
     stack.push_async_callback(close)
     add_source_tool(
-        server, name="beta", intro="Fonte beta.",
+        registry, name="beta", intro="Fonte beta.",
         operations=[Operation("leggi", "Legge un portale.", Leggi, _leggi)],
         libraries=["opendata-beta"], accepts_urls=True, temi=["dati-aperti"],
     )
@@ -62,58 +62,57 @@ def register_beta(server: MCPServer[Any], stack: AsyncExitStack) -> None:
 FAKES = {"alfa": register_alfa, "beta": register_beta}
 
 
-def _gamma(server: MCPServer[Any], *, operations: int = 1, url: bool = False, **meta_changes: Any) -> None:
-    """Registra «gamma» in modo conforme, poi ne altera i metadati (``None`` toglie la chiave)."""
-    names = ["uno", "due", "tre"]
-    params = Leggi if url else Niente
-    add_source_tool(
-        server, name="gamma", intro="Fonte gamma.",
-        operations=[Operation(n, "Operazione.", params, _leggi) for n in names[:operations]],
-        libraries=["opendata-gamma"], accepts_urls=url, temi=["servizi"],
-    )
-    tool = server._tool_manager.get_tool("gamma")  # noqa: SLF001 (solo nei test)
+async def _noop(arguments: dict[str, Any]) -> CallToolResult:
+    return CallToolResult(content=[])
+
+
+def _flat(operations: list[str], properties: dict[str, Any] | None = None) -> dict[str, Any]:
+    return {
+        "type": "object", "required": ["operazione"], "additionalProperties": False,
+        "properties": {"operazione": {"type": "string", "enum": operations}, **(properties or {})},
+    }
+
+
+def _gamma(registry: ToolRegistry, *, schema: dict[str, Any] | None = None, **meta_changes: Any) -> None:
+    """Registra «gamma» a mano con metadati conformi, poi li altera (``None`` toglie la chiave)."""
+    meta: dict[str, Any] = {"source": "gamma", "libraries": ["opendata-gamma"], "accepts_urls": False,
+                            "temi": ["servizi"]}
     for key, value in meta_changes.items():
         if value is None:
-            tool.meta.pop(key, None)
+            meta.pop(key, None)
         else:
-            tool.meta[key] = value
+            meta[key] = value
+    registry.add(
+        Tool(name="gamma", description="Fonte gamma.", input_schema=schema or _flat(["uno"]), _meta=meta),
+        _noop,
+    )
 
 
-def add_nonconforming(server: MCPServer[Any], kind: str) -> None:
+def add_nonconforming(registry: ToolRegistry, kind: str) -> None:
     match kind:
         case "senza_source":
-            _gamma(server, source=None)
+            _gamma(registry, source=None)
         case "source_diverso":
-            _gamma(server, source="altro")
+            _gamma(registry, source="altro")
         case "senza_accepts_urls":
-            _gamma(server, accepts_urls=None)
+            _gamma(registry, accepts_urls=None)
         case "senza_libraries":
-            _gamma(server, libraries=None)
+            _gamma(registry, libraries=None)
         case "schema_piatto":
-            async def gamma(testo: str = "") -> str:
-                return testo
-
-            server.add_tool(gamma, name="gamma", description="Piatto.", meta={
-                "source": "gamma", "libraries": ["opendata-gamma"], "accepts_urls": False,
-                "temi": ["servizi"]})
+            _gamma(registry, schema={"type": "object", "properties": {"testo": {"type": "string"}}})
         case "quattro_operazioni":
-            _gamma(server, operations=3)
-            tool = server._tool_manager.get_tool("gamma")  # noqa: SLF001
-            tool.parameters["oneOf"].append(dict(tool.parameters["oneOf"][0]))
+            _gamma(registry, schema=_flat(["uno", "due", "tre", "quattro"]))
         case "url_non_dichiarato":
-            _gamma(server, url=True, accepts_urls=False)
-            tool = server._tool_manager.get_tool("gamma")  # noqa: SLF001
-            tool.parameters["oneOf"][0]["properties"] = {
-                "operazione": {"const": "uno"}, "feed_url": {"type": "string"}}
+            _gamma(registry, schema=_flat(["uno"], {"feed_url": {"type": "string"}}))
         case "senza_temi":
-            _gamma(server, temi=None)
+            _gamma(registry, temi=None)
         case "tema_sconosciuto":
-            _gamma(server, temi=["cucina"])
+            _gamma(registry, temi=["cucina"])
         case "extra_meta":
-            _gamma(server, qualunque=1)
+            _gamma(registry, qualunque=1)
         case _:
             raise ValueError(kind)
 
 
-def register_gamma_senza_accepts_urls(server: MCPServer[Any], stack: AsyncExitStack) -> None:
-    add_nonconforming(server, "senza_accepts_urls")
+def register_gamma_senza_accepts_urls(registry: ToolRegistry, stack: AsyncExitStack) -> None:
+    add_nonconforming(registry, "senza_accepts_urls")

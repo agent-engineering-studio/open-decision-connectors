@@ -5,7 +5,7 @@ from contextlib import AsyncExitStack
 
 import httpx
 import pytest
-from mcp.server.mcpserver import MCPServer
+from od_connectors_toolkit import ToolRegistry
 from starlette.testclient import TestClient
 
 import fakes
@@ -99,32 +99,32 @@ NONCONFORMING = [
 
 @pytest.mark.parametrize("fake, message", NONCONFORMING)
 async def test_check_tools_messages(fake, message):
-    server = MCPServer(name="t")
+    server = ToolRegistry()
     fakes.add_nonconforming(server, fake)
     assert await check_tools(server, ["gamma"]) == [message]
 
 
 async def test_check_tools_accepts_conforming_tools():
-    server = MCPServer(name="t")
+    server = ToolRegistry()
     for register in fakes.FAKES.values():
         register(server, AsyncExitStack())
     assert await check_tools(server, ["alfa", "beta"]) == []
 
 
 async def test_unregistered_tool():
-    server = MCPServer(name="t")
+    server = ToolRegistry()
     fakes.add_nonconforming(server, "extra_meta")
     assert await check_tools(server, ["delta", "gamma"]) == ["delta: strumento non registrato"]
 
 
 async def test_extra_meta_keys_are_allowed():
-    server = MCPServer(name="t")
+    server = ToolRegistry()
     fakes.add_nonconforming(server, "extra_meta")
     assert await check_tools(server, ["gamma"]) == []
 
 
 async def test_errors_come_in_tool_name_order():
-    server = MCPServer(name="t")
+    server = ToolRegistry()
     assert await check_tools(server, ["b", "a"]) == ["a: strumento non registrato",
                                                      "b: strumento non registrato"]
 
@@ -167,3 +167,35 @@ def test_load_registrars_imports_register_tools(tmp_path, monkeypatch):
     assert list(registrars) == ["ok"] and callable(registrars["ok"])
     with pytest.raises(ImportError, match="modulo_vuoto"):
         load_registrars({"vuoto": "modulo_vuoto"})
+
+
+def _keys(node):
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key == "properties" and isinstance(value, dict):
+                for sub in value.values():
+                    yield from _keys(sub)
+            else:
+                yield key
+                yield from _keys(value)
+    elif isinstance(node, list):
+        for item in node:
+            yield from _keys(item)
+
+
+async def test_published_schemas_are_flat_and_tools_are_read_only(base):
+    for tool in await list_tools(f"{base}/mcp"):
+        assert not {"oneOf", "anyOf", "allOf", "$ref", "$defs"} & set(_keys(tool.input_schema))
+        assert tool.input_schema["properties"]["operazione"]["enum"]
+        assert tool.annotations.read_only_hint is True and tool.annotations.open_world_hint is True
+
+
+async def test_internal_address_is_refused_through_the_wire(base):
+    result = await call(f"{base}/mcp", "beta", {"operazione": "leggi", "portale": "http://169.254.169.254/"})
+    assert result.is_error
+    assert "rete interna" in result.content[0].text
+
+
+async def test_unknown_tool_is_an_error_result(base):
+    result = await call(f"{base}/mcp", "sconosciuto", {})
+    assert result.is_error
