@@ -238,6 +238,8 @@ async def overpass_post(
                         resp.raise_for_status()
                         return (await _read_json_capped(resp, max_bytes)).get("elements", [])
                     status = resp.status_code
+            except httpx.HTTPStatusError:
+                raise  # 4xx non ritentabile (query errata...): ruotare sui mirror darebbe lo stesso esito
             except httpx.HTTPError as exc:
                 last = f"transport: {type(exc).__name__}"
                 log.warning(

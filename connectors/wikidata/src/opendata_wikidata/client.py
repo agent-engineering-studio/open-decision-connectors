@@ -1,7 +1,8 @@
 """Wikidata SPARQL: arricchimento di un comune via codice ISTAT (P635). Dati: CC0.
 
-Best-effort: l'endpoint pubblico throttla e il formato del codice può variare;
-su qualsiasi errore/zero match ritorna None.
+``fetch_comune`` distingue «nessun comune» (``None``) da un errore della fonte (``WikidataError``);
+``comune_by_istat`` è la versione best-effort: l'endpoint pubblico throttla e il formato del codice può
+variare, e su qualsiasi errore o zero risultati ritorna ``None``.
 """
 
 from __future__ import annotations
@@ -39,8 +40,11 @@ def _first(bindings: list[dict[str, Any]], key: str) -> str | None:
     return None
 
 
-async def comune_by_istat(istat_code: str) -> dict[str, Any] | None:
-    """Arricchimento Wikidata per codice ISTAT. None se nessun match o errore."""
+async def fetch_comune(istat_code: str) -> dict[str, Any] | None:
+    """Arricchimento Wikidata per codice ISTAT. ``None`` solo se non c'è nessun comune con quel codice.
+
+    Rete, risposte di errore (429, 5xx) e payload inattesi sollevano ``WikidataError``.
+    """
     query = _QUERY.format(istat=istat_code.strip())
     try:
         async with httpx.AsyncClient(timeout=HTTP_TIMEOUT) as client:
@@ -51,20 +55,27 @@ async def comune_by_istat(istat_code: str) -> dict[str, Any] | None:
             )
             r.raise_for_status()
             data = r.json()
-    except (httpx.HTTPError, ValueError):
-        return None
+        bindings = (data.get("results") or {}).get("bindings") or []
+        if not bindings:
+            return None
+        qid_url = _first(bindings, "item")
+        pop = _first(bindings, "population")
+        area = _first(bindings, "area")
+        return {
+            "qid": qid_url.rsplit("/", 1)[-1] if qid_url else None,
+            "label": _first(bindings, "itemLabel"),
+            "population": int(float(pop)) if pop else None,
+            "area_km2": float(area) if area else None,
+            "website": _first(bindings, "website"),
+            "license": WIKIDATA_LICENSE,
+        }
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError, KeyError, OverflowError) as exc:
+        raise WikidataError(f"Wikidata non ha risposto in modo utilizzabile ({type(exc).__name__})") from exc
 
-    bindings = (data.get("results") or {}).get("bindings") or []
-    if not bindings:
+
+async def comune_by_istat(istat_code: str) -> dict[str, Any] | None:
+    """Arricchimento Wikidata per codice ISTAT. None se nessun match o errore (best-effort)."""
+    try:
+        return await fetch_comune(istat_code)
+    except WikidataError:
         return None
-    qid_url = _first(bindings, "item")
-    pop = _first(bindings, "population")
-    area = _first(bindings, "area")
-    return {
-        "qid": qid_url.rsplit("/", 1)[-1] if qid_url else None,
-        "label": _first(bindings, "itemLabel"),
-        "population": int(float(pop)) if pop else None,
-        "area_km2": float(area) if area else None,
-        "website": _first(bindings, "website"),
-        "license": WIKIDATA_LICENSE,
-    }

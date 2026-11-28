@@ -100,3 +100,14 @@ async def test_mef_source_failure_is_a_fixed_italian_message(monkeypatch, regist
     monkeypatch.setattr(mcp_tools, "fetch_redditi_comune", fetch)
     result = await call(registry, operazione="redditi", cod_comune="072021")
     assert result.is_error and text(result) == "Il MEF non ha risposto in modo utilizzabile."
+
+
+async def test_mef_zip_beyond_the_cap_is_a_fixed_italian_message(monkeypatch, registry):
+    from opendata_mef import RedditiTooLarge
+
+    async def fetch(cod, **kwargs):
+        raise RedditiTooLarge("secret detail")
+
+    monkeypatch.setattr(mcp_tools, "fetch_redditi_comune", fetch)
+    result = await call(registry, operazione="redditi", cod_comune="072021")
+    assert result.is_error and text(result) == "I dati del MEF sono troppo grandi per essere letti."

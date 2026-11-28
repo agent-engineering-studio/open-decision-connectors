@@ -37,6 +37,7 @@ _BASE_DEFAULT = os.getenv(
 _USER_AGENT = os.getenv("MEF_REDDITI_USER_AGENT", "opendata-ai/1.0 (+territorial-analysis)")
 _HTTP_TIMEOUT = float(os.getenv("MEF_REDDITI_HTTP_TIMEOUT", "60"))
 _FIRST_YEAR = 2000  # non si retrocede oltre: il dataset MEF parte dal 2000
+MAX_UNCOMPRESSED_BYTES = 100 * 1024 * 1024  # tetto al CSV decompresso (il file vero pesa pochi MB)
 _YEARS_BACK = 5  # quanti anni si tenta a ritroso dal più recente plausibile
 
 _TTL = int(os.getenv("MEF_REDDITI_CACHE_TTL_SECONDS", str(7 * 24 * 3600)))
@@ -61,6 +62,10 @@ _FASCE = [
 ]
 _FASCIA_BASSA = (0, 1, 2)  # <=0, 0-10k, 10k-15k
 _FASCIA_ALTA = (6, 7)      # 75k-120k, oltre 120k
+
+
+class RedditiTooLarge(ValueError):
+    """Il CSV decompresso supera ``MAX_UNCOMPRESSED_BYTES``: non si legge."""
 
 
 def _to_number(raw: str) -> float | None:
@@ -94,7 +99,14 @@ async def _load_year_index(
         names = [n for n in zf.namelist() if n.lower().endswith(".csv")]
         if not names:
             return None
-        text = zf.read(names[0]).decode("utf-8", errors="replace")
+        info = zf.getinfo(names[0])
+        if info.file_size > MAX_UNCOMPRESSED_BYTES:  # dimensione dichiarata: controllata prima di leggere
+            raise RedditiTooLarge("il CSV decompresso è troppo grande")
+        with zf.open(info) as fh:  # zipfile non legge oltre la dimensione dichiarata
+            raw = fh.read(MAX_UNCOMPRESSED_BYTES + 1)
+        if len(raw) > MAX_UNCOMPRESSED_BYTES:
+            raise RedditiTooLarge("il CSV decompresso è troppo grande")
+        text = raw.decode("utf-8", errors="replace")
     rows = list(csv.reader(io.StringIO(text), delimiter=";"))
     index: dict[str, list[str]] = {}
     for r in rows[1:]:

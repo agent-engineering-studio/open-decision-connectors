@@ -23,12 +23,13 @@ from od_connectors_toolkit import (
 )
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
 
-from opendata_mef import fetch_redditi_comune
+from opendata_mef import RedditiTooLarge, fetch_redditi_comune
 
 __all__ = ["register_tools"]
 
 LABEL = "MEF – Dipartimento delle Finanze"
 E_SOURCE = "Il MEF non ha risposto in modo utilizzabile."
+E_TOO_LARGE = "I dati del MEF sono troppo grandi per essere letti."
 
 
 def _anno(value: Any) -> int:
@@ -53,6 +54,8 @@ async def _redditi(params: BaseModel) -> dict[str, Any]:
     p: Redditi = params  # type: ignore[assignment]
     try:
         out = await fetch_redditi_comune(p.cod_comune, anno=p.anno)
+    except RedditiTooLarge:
+        raise ToolError(E_TOO_LARGE) from None
     except (httpx.HTTPError, zipfile.BadZipFile, ValueError, OSError):
         raise ToolError(E_SOURCE) from None
     # ``out`` può venire dalla cache della libreria: non lo si modifica.

@@ -85,6 +85,16 @@ class _Warmup:
             return
         self.task = asyncio.get_running_loop().create_task(self._run())
 
+    async def run_once(self) -> None:
+        """Avvia il rinnovo (se serve) e lo attende: chi lo attende, annullato, annulla anche il rinnovo."""
+        self.kick()
+        if self.task is not None:
+            await self.task
+
+    def cancel(self) -> None:
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+
     async def _run(self) -> None:
         try:
             async with CentriDItaliaClient() as c:
@@ -101,7 +111,15 @@ _warmup = _Warmup()
 
 
 async def _start_warmup() -> None:
-    _warmup.kick()  # ritorna subito: il download non ferma l'avvio
+    """Il lavoro di avvio possiede il rinnovo: il server lo avvia in background e lo annulla allo spegnimento.
+
+    Resta in vita anche dopo il primo rinnovo, così allo spegnimento ferma pure quelli avviati dalle chiamate.
+    """
+    try:
+        await _warmup.run_once()
+        await asyncio.Event().wait()
+    finally:
+        _warmup.cancel()
 
 
 def _client() -> CentriDItaliaClient:

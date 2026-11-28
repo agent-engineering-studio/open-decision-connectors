@@ -244,6 +244,60 @@ async def test_startup_hook_starts_the_warmup(monkeypatch, refreshes):
     reg = ToolRegistry()
     mcp_tools.register_tools(reg, AsyncExitStack())
     (hook,) = reg.startup_hooks()
-    await hook()  # non aspetta il download: ritorna subito
+    running = asyncio.ensure_future(hook())  # come fa il server: in background
+    await asyncio.sleep(0)
     await mcp_tools._warmup.task
     assert refreshes == [False]
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+
+
+async def test_the_startup_hook_owns_the_download_and_shutdown_stops_it(monkeypatch):
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "missing")
+    release = asyncio.Event()
+
+    async def ensure_ready(self, *, force=False):
+        await release.wait()
+
+    monkeypatch.setattr(CentriDItaliaClient, "ensure_ready", ensure_ready)
+    reg = ToolRegistry()
+    mcp_tools.register_tools(reg, AsyncExitStack())
+    (hook,) = reg.startup_hooks()
+    running = asyncio.ensure_future(hook())
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    download = mcp_tools._warmup.task
+    assert download is not None and not download.done()
+    running.cancel()  # lo spegnimento del server
+    await asyncio.gather(running, return_exceptions=True)
+    assert download.cancelled()
+    assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]
+
+
+async def test_shutdown_also_stops_a_refresh_started_by_a_call(monkeypatch):
+    reg = ToolRegistry()
+    mcp_tools.register_tools(reg, AsyncExitStack())
+    (hook,) = reg.startup_hooks()
+    running = asyncio.ensure_future(hook())  # mirror fresco: all'avvio non scarica nulla
+    await asyncio.sleep(0)
+    await asyncio.sleep(0)
+    release = asyncio.Event()
+
+    async def ensure_ready(self, *, force=False):
+        await release.wait()
+
+    monkeypatch.setattr(CentriDItaliaClient, "ensure_ready", ensure_ready)
+    monkeypatch.setattr(CentriDItaliaClient, "mirror_state", lambda self: "stale")
+
+    async def search_centri(self, **kwargs):
+        return envelope()
+
+    monkeypatch.setattr(CentriDItaliaClient, "search_centri", search_centri)
+    assert not (await call(reg, operazione="cerca", codice_istat="072006")).is_error
+    await asyncio.sleep(0)
+    refresh = mcp_tools._warmup.task
+    assert refresh is not None and not refresh.done()
+    running.cancel()
+    await asyncio.gather(running, return_exceptions=True)
+    assert refresh.cancelled()
+    assert not [t for t in asyncio.all_tasks() if t is not asyncio.current_task()]

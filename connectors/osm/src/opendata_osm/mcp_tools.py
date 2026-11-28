@@ -76,8 +76,10 @@ class Dettaglio(_Params):
     osm_type: Literal["node", "way", "relation"]
     osm_id: OsmId
     geometria: StrictBool = Field(
-        False, description="Se vero, aggiunge la geometria semplificata (al massimo 2000 vertici); "
-                           "altrimenti solo un riassunto.")
+        False, description="Se vero, aggiunge la geometria semplificata (al massimo 2000 vertici), buona per "
+                           "mostrarla, non per calcoli di intersezione o di area (usa «area_m2»): la "
+                           "semplificazione non conserva la topologia e oltre 500 anelli i più corti si "
+                           "scartano; «semplificata» dice se è accaduto. Altrimenti solo un riassunto.")
 
 
 class Profilo(_Params):
@@ -156,7 +158,13 @@ def _reduce(ring: list[list[float]], keep: int) -> list[list[float]]:
 
 
 def _simplified(geom: dict[str, Any]) -> tuple[dict[str, Any], int]:
-    """La geometria con al più ``MAX_VERTICES`` vertici in tutto (coordinate a 5 decimali) e il loro numero."""
+    """La geometria con al più ``MAX_VERTICES`` vertici in tutto (coordinate a 5 decimali) e il loro numero.
+
+    Serve a MOSTRARE la forma, non a calcolare: Douglas-Peucker non conserva la topologia (in casi estremi il
+    risultato può autointersecarsi) e l'arrotondamento a 5 decimali può ridurre un poligono minuscolo a un anello
+    degenere; ogni anello tiene almeno 4 punti, quindi oltre ``MAX_VERTICES // 4`` anelli i più corti vengono
+    scartati. ``semplificata`` nel risultato dice che qualcosa è stato tolto.
+    """
     kind = geom.get("type")
     if kind == "Point":
         lon, lat = geom["coordinates"][:2]
@@ -257,7 +265,7 @@ def register_tools(registry: ToolRegistry, stack: AsyncExitStack) -> None:
               "trasporti).",
         operations=[
             Operation("cerca", "Cerca luoghi per nome o indirizzo (Nominatim).", Cerca, _cerca),
-            Operation("dettaglio", "Riassunto di un elemento (nodo, via o relazione); la geometria solo se richiesta.",
+            Operation("dettaglio", "Riassunto di un elemento (nodo, via o relazione); la geometria, solo se richiesta, è semplificata.",
                       Dettaglio, _dettaglio),
             Operation("profilo", "Conteggi di punti d'interesse attorno a un punto: commerciale, turistico, "
                                  "trasporti.", Profilo, _profilo),

@@ -57,7 +57,9 @@ scaduto (7 giorni) si serve com'è mentre si rinnova, e se il rinnovo fallisce r
 
 ## osm
 `cerca(testo, limit 1-10)`, `dettaglio(osm_type node|way|relation, osm_id, geometria? falso)` (riassunto: nome, tag, riquadro, centro, area,
-numero di vertici; con `geometria` anche la geometria semplificata a 2000 vertici al massimo; la risposta di Overpass
+numero di vertici; con `geometria` anche la geometria semplificata a 2000 vertici al massimo, da usare per mostrarla e non per calcoli
+di intersezione o di area (per l'area c'è `area_m2`): la semplificazione non conserva la topologia, un poligono
+minuscolo può ridursi a un anello degenere e oltre 500 anelli i più corti si scartano (`semplificata: true`); la risposta di Overpass
 si legge fino a 5 MiB), `profilo(lat, lon, tipo
 commerciale|turistico|trasporti, raggio_m 100-5000, predefinito 1500)`: conteggi dei punti d'interesse attorno al punto.
 
@@ -66,7 +68,9 @@ commerciale|turistico|trasporti, raggio_m 100-5000, predefinito 1500)`: conteggi
 
 ## mef
 `redditi(cod_comune, anno? 2000-2100)`: contribuenti, reddito imponibile medio e quota nelle fasce basse e alte
-(IRPEF, Dipartimento delle Finanze); senza anno, il più recente pubblicato.
+(IRPEF, Dipartimento delle Finanze); senza anno, il più recente pubblicato; se l'anno chiesto non è ancora pubblicato
+si scende fino a 5 anni prima (`anno` nel risultato è quello usato). Il CSV decompresso non può superare 100 MiB
+(dimensione dichiarata controllata prima di leggere, lettura limitata): oltre, errore in italiano.
 
 ## miur
 `scuole(cod_comune)`: plessi statali e paritarie per ordine di scuola (anagrafe del Ministero dell'Istruzione).
@@ -76,8 +80,8 @@ commerciale|turistico|trasporti, raggio_m 100-5000, predefinito 1500)`: conteggi
 
 ## wikidata
 `comune(cod_comune)`: popolazione, superficie e sito da Wikidata (CC0). Nella query SPARQL entra solo il codice a
-6 cifre già validato. `{"trovato": false}` vale sia per «non c'è» sia per un errore della fonte (la libreria non li
-distingue).
+6 cifre già validato. `{"trovato": false}` vale solo per «nessun comune con quel codice»; un errore della fonte (rete,
+429, 5xx, risposta inattesa) è un errore dello strumento («Wikidata non ha risposto in modo utilizzabile.»).
 
 Per `census`, `mef`, `miur`, `salute` e `wikidata` il codice del comune deve essere di 6 cifre, gli indirizzi sono
 fissi (li sceglie l'operatore) e le librerie scaricano con un client proprio, senza il tetto sul corpo delle

@@ -269,3 +269,29 @@ async def test_osm_source_failure_is_fixed(monkeypatch, registry, error):
     monkeypatch.setattr(osm_client, "overpass_transport_counts", counts)
     result = await call(registry, operazione="profilo", tipo="trasporti", lat=41.1, lon=16.8)
     assert result.is_error and text(result) == "OpenStreetMap non ha risposto in modo utilizzabile."
+
+
+def test_dettaglio_says_the_geometry_is_for_display(registry):
+    (tool,) = registry.list_tools()
+    field = tool.input_schema["properties"]["geometria"]["description"]
+    assert "non per calcoli" in field and "topologia" in field and "scartano" in field
+    assert "semplificata" in tool.description
+    assert "non conserva la topologia" in mcp_tools._simplified.__doc__
+
+
+async def test_overpass_post_does_not_rotate_on_a_non_retryable_4xx(httpx_mock):
+    import httpx
+
+    endpoints = osm_client.overpass_endpoints()
+    assert len(endpoints) >= 2
+    httpx_mock.add_response(url=endpoints[0], status_code=400, text="query errata")
+    with pytest.raises(httpx.HTTPStatusError):
+        await osm_client.overpass_post("[out:json];bad;", backoff_base=0.01)
+    assert len(httpx_mock.get_requests()) == 1  # nessun altro mirror interpellato
+
+
+async def test_overpass_post_still_rotates_on_a_retryable_status(httpx_mock):
+    endpoints = osm_client.overpass_endpoints()
+    httpx_mock.add_response(url=endpoints[0], status_code=504)
+    httpx_mock.add_response(url=endpoints[1], json={"elements": [{"id": 2}]})
+    assert await osm_client.overpass_post("[out:json];node(2);out;", backoff_base=0.01) == [{"id": 2}]

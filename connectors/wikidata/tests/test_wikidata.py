@@ -27,3 +27,28 @@ async def test_wikidata_comune(httpx_mock: HTTPXMock) -> None:
 async def test_wikidata_none_on_empty(httpx_mock: HTTPXMock) -> None:
     httpx_mock.add_response(json={"results": {"bindings": []}})
     assert await comune_by_istat("000000") is None
+
+
+async def test_fetch_comune_raises_on_a_source_failure(httpx_mock: HTTPXMock) -> None:
+    import pytest
+
+    from opendata_wikidata import WikidataError, fetch_comune
+
+    httpx_mock.add_response(status_code=429)
+    with pytest.raises(WikidataError):
+        await fetch_comune("072021")
+    httpx_mock.add_response(content=b"<html>")
+    with pytest.raises(WikidataError):
+        await fetch_comune("072021")
+
+
+async def test_fetch_comune_none_only_when_there_is_no_comune(httpx_mock: HTTPXMock) -> None:
+    from opendata_wikidata import fetch_comune
+
+    httpx_mock.add_response(json={"results": {"bindings": []}})
+    assert await fetch_comune("000000") is None
+
+
+async def test_comune_by_istat_keeps_the_best_effort_behaviour(httpx_mock: HTTPXMock) -> None:
+    httpx_mock.add_response(status_code=503)
+    assert await comune_by_istat("072021") is None

@@ -127,3 +127,42 @@ async def test_fetch_redditi_nessun_anno_disponibile(httpx_mock: HTTPXMock) -> N
     res = await fetch_redditi_comune("072021", anno=2023)
     assert res["trovato"] is False
     assert "anno" not in res
+
+
+async def test_zip_expanding_beyond_the_cap_is_refused_before_reading(httpx_mock: HTTPXMock, monkeypatch) -> None:
+    import pytest
+
+    _reset()
+    monkeypatch.setattr(redditi, "MAX_UNCOMPRESSED_BYTES", 10_000)
+    big = _zip_bytes("x" * 200_000, "redditi_2022.csv")  # pochi byte compressi, 200 KB decompressi
+    assert len(big) < 2_000
+    httpx_mock.add_response(
+        url=f"{_BASE}/Redditi_e_principali_variabili_IRPEF_su_base_comunale_CSV_2022.zip", content=big)
+
+    def never_read(self, *a, **k):  # pragma: no cover
+        raise AssertionError("la voce non va letta")
+
+    monkeypatch.setattr(zipfile.ZipFile, "open", never_read)
+    with pytest.raises(redditi.RedditiTooLarge):
+        await fetch_redditi_comune("072021", anno=2022)
+
+
+async def test_the_read_itself_is_bounded(httpx_mock: HTTPXMock, monkeypatch) -> None:
+    """Anche se la dimensione dichiarata fosse sotto il tetto, si legge al più tetto+1 byte."""
+    import pytest
+
+    _reset()
+    monkeypatch.setattr(redditi, "MAX_UNCOMPRESSED_BYTES", 10_000)
+    real = zipfile.ZipFile.getinfo
+
+    def lying(self, name):
+        info = real(self, name)
+        info.file_size = 100  # intestazione bugiarda
+        return info
+
+    monkeypatch.setattr(zipfile.ZipFile, "getinfo", lying)
+    httpx_mock.add_response(
+        url=f"{_BASE}/Redditi_e_principali_variabili_IRPEF_su_base_comunale_CSV_2022.zip",
+        content=_zip_bytes("x" * 200_000, "redditi_2022.csv"))
+    with pytest.raises((redditi.RedditiTooLarge, zipfile.BadZipFile)):
+        await fetch_redditi_comune("072021", anno=2022)

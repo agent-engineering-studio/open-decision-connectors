@@ -46,7 +46,7 @@ async def test_wikidata_comune_found(monkeypatch, registry):
         seen.append((args, kwargs))
         return dict(DATI)
 
-    monkeypatch.setattr(mcp_tools, "comune_by_istat", fetch)
+    monkeypatch.setattr(mcp_tools, "fetch_comune", fetch)
     result = await call(registry, operazione="comune", cod_comune="072021")
     assert not result.is_error, text(result)
     assert seen == [(("072021",), {})]
@@ -60,7 +60,7 @@ async def test_wikidata_not_found(monkeypatch, registry):
     async def fetch(cod):
         return None
 
-    monkeypatch.setattr(mcp_tools, "comune_by_istat", fetch)
+    monkeypatch.setattr(mcp_tools, "fetch_comune", fetch)
     result = await call(registry, operazione="comune", cod_comune="072021")
     assert not result.is_error
     assert result.structured_content == {"trovato": False, "source_label": "Wikidata (CC0)",
@@ -71,7 +71,7 @@ async def test_wikidata_ignores_a_qid_that_is_not_a_qid(monkeypatch, registry):
     async def fetch(cod):
         return {**DATI, "qid": "Q1/../../x?y=1#z"}
 
-    monkeypatch.setattr(mcp_tools, "comune_by_istat", fetch)
+    monkeypatch.setattr(mcp_tools, "fetch_comune", fetch)
     data = (await call(registry, operazione="comune", cod_comune="072021")).structured_content
     assert data["source_url"] is None and data["trovato"] is True
 
@@ -109,3 +109,38 @@ async def test_wikidata_query_carries_only_the_validated_code(httpx_mock, regist
 async def test_wikidata_rejects_unknown_parameter(registry):
     result = await call(registry, operazione="comune", cod_comune="072021", nome="Bari")
     assert result.is_error and "«nome» non è previsto" in text(result)
+
+
+# --- l'errore della fonte non è «non trovato» ---------------------------------------------------------------
+
+E_SOURCE = "Wikidata non ha risposto in modo utilizzabile."
+PAGINA = re.compile(re.escape(SPARQL_URL) + r"\?.*")
+
+
+@pytest.mark.parametrize("status", [429, 500, 503])
+async def test_wikidata_outage_is_an_error_not_a_missing_comune(httpx_mock, registry, status):
+    httpx_mock.add_response(url=PAGINA, status_code=status, text="SEGRETO-INTERNO")
+    result = await call(registry, operazione="comune", cod_comune="072021")
+    assert result.is_error and text(result) == E_SOURCE
+
+
+async def test_wikidata_network_failure_is_an_error(httpx_mock, registry):
+    import httpx
+
+    httpx_mock.add_exception(httpx.ConnectError("giù"), url=PAGINA)
+    result = await call(registry, operazione="comune", cod_comune="072021")
+    assert result.is_error and text(result) == E_SOURCE
+
+
+@pytest.mark.parametrize("body", [b"<html>manutenzione</html>", b"[]", b'{"results": "x"}',
+                                  b'{"results": {"bindings": [{"population": {"value": "molti"}}]}}'])
+async def test_wikidata_bad_payload_is_an_error(httpx_mock, registry, body):
+    httpx_mock.add_response(url=PAGINA, content=body)
+    result = await call(registry, operazione="comune", cod_comune="072021")
+    assert result.is_error and text(result) == E_SOURCE
+
+
+async def test_wikidata_empty_bindings_is_a_real_not_found(httpx_mock, registry):
+    httpx_mock.add_response(url=PAGINA, json={"results": {"bindings": []}})
+    result = await call(registry, operazione="comune", cod_comune="072021")
+    assert not result.is_error and result.structured_content["trovato"] is False
