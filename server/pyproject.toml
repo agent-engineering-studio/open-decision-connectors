@@ -13,6 +13,23 @@ dependencies = [
     "mcp>=2.3,<3",
     "starlette>=0.40",
     "uvicorn>=0.30",
+    "opendata-bdap[tools]",
+    "opendata-census[tools]",
+    "opendata-centriditalia[tools]",
+    "opendata-ckan[tools]",
+    "opendata-gtfs[tools]",
+    "opendata-landscape[tools]",
+    "opendata-mef[tools]",
+    "opendata-miur[tools]",
+    "opendata-opencoesione[tools]",
+    "opendata-openpnrr[tools]",
+    "opendata-osm[tools]",
+    "opendata-pug[tools]",
+    "opendata-salute[tools]",
+    "opendata-sdmx[tools]",
+    "opendata-sin-sir[tools]",
+    "opendata-web[tools]",
+    "opendata-wikidata[tools]",
 ]
 
 [project.scripts]

@@ -13,7 +13,7 @@ import httpx
 
 SCRIPT = (
     "import sys; sys.path.insert(0, {tests!r});"
-    "from od_connectors_server import registry; registry.TOOL_MODULES.update({modules});"
+    "from od_connectors_server import registry; registry.TOOL_MODULES.clear(); registry.TOOL_MODULES.update({modules});"
     "from od_connectors_server.main import main; main()"
 )
 TESTS = os.path.dirname(__file__)
@@ -69,3 +69,11 @@ def test_sigterm_shuts_down_cleanly():
         if process.poll() is None:
             process.kill()
         process.stdout.close()
+
+
+def test_invalid_max_connections_exits_with_a_clear_message():
+    env = {**os.environ, "OD_CONNECTORS_MAX_CONNECTIONS": "1"}
+    out = subprocess.run([sys.executable, "-c", "from od_connectors_server.main import main; main()"],
+                         env=env, capture_output=True, text=True, timeout=30)
+    assert out.returncode != 0 and "Traceback" not in out.stderr
+    assert "OD_CONNECTORS_MAX_CONNECTIONS deve essere almeno 2" in out.stderr

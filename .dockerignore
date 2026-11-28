@@ -1,0 +1,15 @@
+.git
+.venv
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+**/*.pyc
+**/tests
+**/docs
+**/notebooks
+**/benchmarks
+**/demo
+.superpowers
+.env
+**/.env

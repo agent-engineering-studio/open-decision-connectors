@@ -1,0 +1,29 @@
+# Nessuna porta pubblicata sull'host: il server si raggiunge solo dalla rete interna «situation-room».
+services:
+  od-connectors:
+    build: .
+    image: od-connectors:dev
+    restart: unless-stopped
+    expose: ["8080"]
+    networks: [situation-room]
+    mem_limit: ${OD_CONNECTORS_MEM_LIMIT:-1g}
+    volumes:
+      - od-connectors-data:/data
+    environment:
+      CENTRIDITALIA_DB_PATH: /data/centriditalia.sqlite
+      SDMX_PERSISTENT_CACHE_DIR: /data/sdmx
+      OD_CONNECTORS_TOKEN: ${OD_CONNECTORS_TOKEN:-}
+      OD_CONNECTORS_MAX_CONNECTIONS: ${OD_CONNECTORS_MAX_CONNECTIONS:-}
+      SEARXNG_BASE_URL: ${SEARXNG_BASE_URL:-}
+      OPENCOESIONE_DB_URL: ${OPENCOESIONE_DB_URL:-}
+      OVERPASS_URL: ${OVERPASS_URL:-}
+      OVERPASS_FALLBACK_URLS: ${OVERPASS_FALLBACK_URLS:-}
+      CKAN_DEFAULT_BASE_URL: ${CKAN_DEFAULT_BASE_URL:-}
+      ISTAT_SDMX_BASE_URL: ${ISTAT_SDMX_BASE_URL:-}
+
+networks:
+  situation-room:
+    name: situation-room
+
+volumes:
+  od-connectors-data:

@@ -21,7 +21,10 @@ def configure_logging() -> None:
 
 def main() -> None:
     configure_logging()
-    settings = settings_from_env()
+    try:
+        settings = settings_from_env()
+    except ValueError as exc:
+        raise SystemExit(f"Configurazione non valida: {exc}") from None
     app = build_app(load_registrars(), token=settings.token)
     # Uvicorn chiude con SIGTERM/SIGINT: esegue la chiusura del lifespan (risorse degli strumenti) e esce
     # con codice non zero se l'avvio fallisce (strumenti non conformi). Oltre ``max_connections`` risponde 503.
