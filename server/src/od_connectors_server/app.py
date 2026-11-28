@@ -12,7 +12,7 @@ from typing import Any
 from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.transport_security import TransportSecuritySettings
-from od_connectors_toolkit import MAX_OPERATIONS, TEMI, ToolRegistry
+from od_connectors_toolkit import MAX_OPERATIONS, TEMI, ToolRegistry, assert_flat_schema
 from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse
@@ -27,7 +27,9 @@ E_UNKNOWN = "{name}: strumento non registrato"
 E_SOURCE = "{name}: il metadato «source» deve essere «{name}»"
 E_URLS = "{name}: manca il metadato «accepts_urls» (vero o falso)"
 E_LIBRARIES = "{name}: manca il metadato «libraries»"
-E_ONE_OF = "{name}: lo schema non è un'alternativa di operazioni (da 1 a 3)"
+E_ONE_OF = "{name}: lo strumento non dichiara l'elenco delle operazioni (da 1 a 3)"
+E_UNEXPECTED = "{name}: strumento registrato ma non previsto"
+E_FLAT = "{name}: lo schema contiene costrutti non ammessi (oneOf, anyOf, allOf, $ref)"
 E_TEMI = "{name}: «temi» deve essere un elenco non vuoto di temi tra: {elenco}"
 E_UNDECLARED_URL = "{name}: accetta indirizzi ({param}) ma dichiara accepts_urls falso"
 E_UNAUTHORIZED = "Credenziale mancante o non valida."
@@ -53,14 +55,20 @@ def _operations(schema: Any) -> list[str] | None:
 
 
 async def check_tools(registry: ToolRegistry, names: Collection[str]) -> list[str]:
-    """I messaggi d'errore degli strumenti non conformi (lista vuota se tutto è in regola)."""
+    """I messaggi d'errore degli strumenti non conformi (lista vuota se tutto è in regola).
+
+    Si controlla ogni strumento registrato, non solo quelli attesi: l'insieme deve coincidere con ``names``.
+    """
     listed = {tool.name: tool for tool in registry.list_tools()}
+    expected = set(names)
     errors: list[str] = []
-    for name in sorted(names):
+    for name in sorted(expected | set(listed)):
         tool = listed.get(name)
         if tool is None:
             errors.append(E_UNKNOWN.format(name=name))
             continue
+        if name not in expected:
+            errors.append(E_UNEXPECTED.format(name=name))
         meta = tool.meta or {}
         if meta.get("source") != name:
             errors.append(E_SOURCE.format(name=name))
@@ -73,6 +81,10 @@ async def check_tools(registry: ToolRegistry, names: Collection[str]) -> list[st
         operations = _operations(tool.input_schema)
         if operations is None:
             errors.append(E_ONE_OF.format(name=name))
+        try:
+            assert_flat_schema(tool.input_schema)
+        except ValueError:
+            errors.append(E_FLAT.format(name=name))
         temi = meta.get("temi")
         if not isinstance(temi, list) or not temi or not all(isinstance(t, str) and t in TEMI for t in temi):
             errors.append(E_TEMI.format(name=name, elenco=", ".join(TEMI)))
@@ -119,6 +131,27 @@ class _BearerToken:
         await send({"type": "http.response.body", "body": body})
 
 
+class _NoStream:
+    """Middleware ASGI puro: ``GET /mcp`` (il flusso SSE del protocollo) non si apre mai: 405.
+
+    Il server risponde in JSON a ogni POST e non invia notifiche: un flusso non servirebbe a nulla e resterebbe
+    aperto per sempre. Il protocollo permette di rifiutarlo con 405.
+    """
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("method") == "GET" and scope.get("path") == "/mcp":
+            body = json.dumps({"error": "Questo server non apre flussi: usare POST."}).encode()
+            await send({"type": "http.response.start", "status": 405, "headers": [
+                (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                (b"allow", b"POST")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)
+
+
 async def _healthz(request: Request) -> JSONResponse:
     return JSONResponse({"status": "ok"})
 
@@ -163,6 +196,7 @@ def build_app(registrars: Mapping[str, Register], *, token: str | None = None) -
 
     app.router.lifespan_context = lifespan
     app.router.routes.insert(0, Route("/healthz", _healthz, methods=["GET"]))
+    app.add_middleware(_NoStream)  # più interno della credenziale: prima 401, poi 405
     if token:
         app.add_middleware(_BearerToken, token=token)
     return app

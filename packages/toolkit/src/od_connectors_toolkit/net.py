@@ -2,8 +2,9 @@
 
 Due livelli: ``is_internal_host`` (usato da ``PublicUrl``) rifiuta a vista gli indirizzi interni; ``safe_client``
 è il client HTTP che gli strumenti devono usare: risolve il nome, rifiuta ogni indirizzo interno al momento della
-connessione (anche dopo un redirect, che sono pochi) e si connette all'indirizzo già controllato, così né un
-nome che punta a una rete interna né un rebinding DNS né un redirect possono raggiungerla.
+connessione (anche dopo un redirect, che sono pochi) e apre il socket sull'indirizzo già controllato. URL,
+intestazione Host, SNI e verifica del certificato restano quelli del nome, e le connessioni sono per nome: così
+né un nome che punta a una rete interna né un rebinding DNS né un redirect possono raggiungerla.
 """
 
 from __future__ import annotations
@@ -11,9 +12,11 @@ from __future__ import annotations
 import asyncio
 import ipaddress
 import socket
-from collections.abc import Callable
+import unicodedata
+from collections.abc import AsyncIterator, Callable, Collection
 from typing import Any
 
+import httpcore
 import httpx
 
 __all__ = ["UnsafeAddress", "is_internal_address", "is_internal_host", "safe_client"]
@@ -52,7 +55,8 @@ def _literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 
 def is_internal_host(host: str) -> bool:
     """Vero se ``host`` (senza porta) è un indirizzo interno o un nome che lo è di sicuro."""
-    host = host.strip().strip("[]").rstrip(".").lower()
+    host = unicodedata.normalize("NFKC", host.strip()).strip("[]").rstrip(".").lower()
+    host = host.replace("。", ".").replace("．", ".").replace("｡", ".")
     if not host:
         return True
     literal = _literal(host)
@@ -63,39 +67,118 @@ def is_internal_host(host: str) -> bool:
     return False
 
 
+RESOLVE_TIMEOUT = 5.0
+
+
 async def _resolve(host: str, port: int) -> list[str]:
     infos = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     return [info[4][0] for info in infos]
 
 
-class _SafeTransport(httpx.AsyncBaseTransport):
-    def __init__(self, inner: httpx.AsyncBaseTransport | None, resolver: Callable[..., Any]) -> None:
-        self._inner = inner or httpx.AsyncHTTPTransport()
-        self._resolver = resolver
+class _VettedBackend(httpcore.AsyncNetworkBackend):
+    """Apre i socket solo su indirizzi controllati: risolve, rifiuta se ANCHE UNO è interno, prova in ordine."""
 
-    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host
-        port = request.url.port or (443 if request.url.scheme == "https" else 80)
-        if request.url.scheme not in ("http", "https") or not host:
-            raise UnsafeAddress("indirizzo non ammesso")
-        if _literal(host) is not None:
+    def __init__(
+        self, resolver: Callable[..., Any], inner: httpcore.AsyncNetworkBackend | None,
+        exempt: Collection[str],
+    ) -> None:
+        self._resolver = resolver
+        self._inner = inner or httpcore.AnyIOBackend()
+        self._exempt = frozenset(exempt)
+
+    def _internal(self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+        return str(ip) not in self._exempt and is_internal_address(ip)
+
+    async def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        literal = _literal(host)
+        if literal is not None:
+            addresses = [literal]
+        else:
             if is_internal_host(host):
                 raise UnsafeAddress("indirizzo non ammesso")
-            return await self._inner.handle_async_request(request)
-        if is_internal_host(host):
+            try:
+                found = await asyncio.wait_for(self._resolver(host, port), RESOLVE_TIMEOUT)
+                addresses = [ipaddress.ip_address(a.split("%", 1)[0]) for a in found]
+            except (OSError, UnicodeError, ValueError, asyncio.TimeoutError):
+                raise httpcore.ConnectError("nome non risolvibile") from None
+        if not addresses or any(self._internal(a) for a in addresses):
             raise UnsafeAddress("indirizzo non ammesso")
-        addresses = await self._resolver(host, port)
-        parsed = [ipaddress.ip_address(a.split("%", 1)[0]) for a in addresses]
-        if not parsed or any(is_internal_address(a) for a in parsed):
-            raise UnsafeAddress("indirizzo non ammesso")
-        # Ci si connette all'indirizzo già controllato; intestazione Host e SNI restano quelli del nome.
-        pinned = request.url.copy_with(host=str(parsed[0]))
-        request.url = pinned
-        request.extensions = {**request.extensions, "sni_hostname": host}
-        return await self._inner.handle_async_request(request)
+        last: Exception | None = None
+        for address in addresses:
+            try:
+                return await self._inner.connect_tcp(
+                    str(address), port, timeout=timeout, local_address=local_address,
+                    socket_options=socket_options)
+            except (httpcore.ConnectError, httpcore.ConnectTimeout) as exc:
+                last = exc
+        assert last is not None
+        raise last
+
+    async def connect_unix_socket(self, path, timeout=None, socket_options=None):
+        raise UnsafeAddress("indirizzo non ammesso")
+
+    async def sleep(self, seconds: float) -> None:
+        await self._inner.sleep(seconds)
+
+
+class _Body(httpx.AsyncByteStream):
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        try:
+            async for chunk in self._stream:
+                yield chunk
+        except httpcore.TimeoutException as exc:
+            raise httpx.ReadTimeout(str(exc)) from exc
+        except httpcore.NetworkError as exc:
+            raise httpx.ReadError(str(exc)) from exc
 
     async def aclose(self) -> None:
-        await self._inner.aclose()
+        await self._stream.aclose()
+
+
+class _SafeTransport(httpx.AsyncBaseTransport):
+    """Trasporto httpx su un pool httpcore il cui backend di rete controlla ogni indirizzo."""
+
+    def __init__(self, backend: httpcore.AsyncNetworkBackend) -> None:
+        self._pool = httpcore.AsyncConnectionPool(
+            ssl_context=httpx.create_ssl_context(), network_backend=backend)
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        url = request.url
+        if url.scheme not in ("http", "https") or not url.host:
+            raise UnsafeAddress("indirizzo non ammesso")
+        outgoing = httpcore.Request(
+            method=request.method,
+            url=httpcore.URL(scheme=url.raw_scheme, host=url.raw_host, port=url.port, target=url.raw_path),
+            headers=request.headers.raw,
+            content=request.stream,  # type: ignore[arg-type]
+            extensions=request.extensions,
+        )
+        try:
+            response = await self._pool.handle_async_request(outgoing)
+        except UnsafeAddress:
+            raise
+        except httpcore.UnsupportedProtocol as exc:
+            raise httpx.UnsupportedProtocol(str(exc)) from exc
+        except httpcore.TimeoutException as exc:
+            raise httpx.ConnectTimeout(str(exc)) from exc
+        except httpcore.ConnectError as exc:
+            raise httpx.ConnectError(str(exc)) from exc
+        except httpcore.NetworkError as exc:
+            raise httpx.ReadError(str(exc)) from exc
+        except httpcore.ProtocolError as exc:
+            raise httpx.RemoteProtocolError(str(exc)) from exc
+        return httpx.Response(
+            status_code=response.status,
+            headers=response.headers,
+            stream=_Body(response.stream),
+            extensions=response.extensions,
+        )
+
+    async def aclose(self) -> None:
+        await self._pool.aclose()
 
 
 def safe_client(
@@ -103,12 +186,18 @@ def safe_client(
     timeout: float = 10.0,
     max_redirects: int = 3,
     headers: dict[str, str] | None = None,
-    _inner: httpx.AsyncBaseTransport | None = None,
+    _backend: httpcore.AsyncNetworkBackend | None = None,
     _resolver: Callable[..., Any] | None = None,
+    _exempt: Collection[str] = (),
 ) -> httpx.AsyncClient:
-    """Il client HTTP per gli indirizzi scelti da chi chiama. Nessun proxy dell'ambiente, pochi redirect."""
+    """Il client HTTP per gli indirizzi scelti da chi chiama. Nessun proxy dell'ambiente, pochi redirect.
+
+    Ogni richiesta, anche quelle di paginazione o di redirect, deve passare da qui. I parametri col trattino
+    basso servono ai test.
+    """
+    backend = _VettedBackend(_resolver or _resolve, _backend, _exempt)
     return httpx.AsyncClient(
-        transport=_SafeTransport(_inner, _resolver or _resolve),
+        transport=_SafeTransport(backend),
         follow_redirects=True,
         max_redirects=max_redirects,
         timeout=timeout,

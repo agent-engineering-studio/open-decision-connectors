@@ -25,6 +25,10 @@ def _iso_date(value: str) -> str | None:
     try:
         return date.fromisoformat(value.strip()).isoformat()
     except ValueError:
+        pass
+    try:
+        return datetime.fromisoformat(value.strip()).date().isoformat()
+    except ValueError:
         return None
 
 

@@ -11,10 +11,19 @@ from od_connectors_server.registry import load_registrars
 from od_connectors_server.settings import settings_from_env
 
 
-def main() -> None:
+def configure_logging() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # httpx scrive a livello INFO l'indirizzo completo di ogni richiesta, query compresa: sono gli argomenti
+    # scelti da chi chiama. Nei log restano solo strumento, operazione, esito e tipo dell'eccezione.
+    for noisy in ("httpx", "httpcore"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+def main() -> None:
+    configure_logging()
     settings = settings_from_env()
     app = build_app(load_registrars(), token=settings.token)
     # Uvicorn chiude con SIGTERM/SIGINT: esegue la chiusura del lifespan (risorse degli strumenti) e esce
-    # con codice non zero se l'avvio fallisce (strumenti non conformi).
-    uvicorn.run(app, host=settings.host, port=settings.port, timeout_graceful_shutdown=10)
+    # con codice non zero se l'avvio fallisce (strumenti non conformi). Oltre ``max_connections`` risponde 503.
+    uvicorn.run(app, host=settings.host, port=settings.port, timeout_graceful_shutdown=10,
+                limit_concurrency=settings.max_connections, timeout_keep_alive=5)

@@ -376,8 +376,18 @@ def test_url_parameters_need_accepts_urls():
 
 async def test_result_without_source_label_is_a_bug():
     server = build(operations=[op("cerca", Cerca, "Cerca.", run=make_run("cerca", {"n": 1}))])
-    with pytest.raises(RuntimeError, match="source_label"):
-        await server.call_tool("prova", {"operazione": "cerca", "testo": "x"})
+    result = await server.call_tool("prova", {"operazione": "cerca", "testo": "x"})
+    assert result.is_error
+    assert result.content[0].text == "Lo strumento ha restituito un risultato non valido."
+
+
+@pytest.mark.parametrize("bad", [{"source_label": "P", "n": float("nan")}, {"source_label": "P", (1, 2): 3}])
+async def test_unserialisable_result_is_a_bug_with_a_fixed_message(bad, caplog):
+    server = build(operations=[op("cerca", Cerca, "Cerca.", run=make_run("cerca", bad))])
+    with caplog.at_level(logging.WARNING, logger="od_connectors_toolkit"):
+        result = await call(server, {"operazione": "cerca", "testo": "x"})
+    assert result.is_error and result.content[0].text == "Lo strumento ha restituito un risultato non valido."
+    assert "prova" in caplog.text and "cerca" in caplog.text
 
 
 async def test_structured_content_equals_the_text():

@@ -10,6 +10,7 @@ from od_connectors_toolkit.tool import (
     SourceUnavailable,
     ToolRegistry,
     add_source_tool,
+    assert_flat_schema,
     tool_description,
     tool_schema,
 )
@@ -25,6 +26,7 @@ __all__ = [
     "is_internal_host",
     "safe_client",
     "add_source_tool",
+    "assert_flat_schema",
     "tool_description",
     "tool_schema",
     "CodComune",

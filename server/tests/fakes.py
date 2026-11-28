@@ -6,7 +6,7 @@ from contextlib import AsyncExitStack
 from typing import Any
 
 from mcp.types import CallToolResult, Tool
-from od_connectors_toolkit import Operation, PublicUrl, ToolRegistry, add_source_tool, source_fields
+from od_connectors_toolkit import Operation, PublicUrl, ToolRegistry, add_source_tool, safe_client, source_fields
 from pydantic import BaseModel, ConfigDict
 
 closed: list[str] = []
@@ -116,3 +116,33 @@ def add_nonconforming(registry: ToolRegistry, kind: str) -> None:
 
 def register_gamma_senza_accepts_urls(registry: ToolRegistry, stack: AsyncExitStack) -> None:
     add_nonconforming(registry, "senza_accepts_urls")
+
+
+target: dict[str, Any] = {}  # «port»: la porta dell'ascoltatore del test
+
+
+async def _scarica(params: BaseModel) -> dict[str, Any]:
+    async def resolve(host: str, port: int) -> list[str]:
+        return ["127.0.0.1"]
+
+    async with safe_client(_resolver=resolve, _exempt={"127.0.0.1"}) as client:
+        response = await client.get(f"http://dati.esempio.it:{target['port']}/api?q={params.portale}")  # type: ignore[attr-defined]
+    return {"stato": response.status_code, **source_fields("Delta", "https://delta.esempio.it/1")}
+
+
+def register_delta(registry: ToolRegistry, stack: AsyncExitStack) -> None:
+    add_source_tool(
+        registry, name="delta", intro="Fonte delta.",
+        operations=[Operation("scarica", "Scarica dal portale.", Leggi, _scarica)],
+        libraries=["opendata-delta"], accepts_urls=True, temi=["servizi"],
+    )
+
+
+def register_eta_extra(registry: ToolRegistry, stack: AsyncExitStack) -> None:
+    """Registra anche «eta», che nessuno ha dichiarato."""
+    register_alfa(registry, stack)
+    add_source_tool(
+        registry, name="eta", intro="Non prevista.",
+        operations=[Operation("eco", "Ripete.", Eco, _eco)],
+        libraries=["opendata-eta"], accepts_urls=False, temi=["servizi"],
+    )

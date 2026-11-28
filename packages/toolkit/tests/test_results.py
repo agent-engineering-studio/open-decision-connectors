@@ -42,3 +42,7 @@ def test_urls_with_credentials_become_none(url):
 @pytest.mark.parametrize("bad", ["ieri", "2026-13-01", "01/11/2026", ""])
 def test_invalid_measured_at_becomes_none(bad):
     assert source_fields("L", None, bad)["measured_at"] is None
+
+
+def test_iso_datetime_string_becomes_its_day():
+    assert source_fields("L", None, "2024-05-01T10:00:00")["measured_at"] == "2024-05-01"

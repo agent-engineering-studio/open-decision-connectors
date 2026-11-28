@@ -22,6 +22,7 @@ __all__ = [
     "Operation",
     "SourceUnavailable",
     "ToolRegistry",
+    "assert_flat_schema",
     "add_source_tool",
     "tool_description",
     "tool_schema",
@@ -40,6 +41,7 @@ D_EXTRA = "«{campo}» non è previsto"
 D_INVALID = "«{campo}» non è valido: {motivo}"
 E_TOOL = "Strumento sconosciuto: «{tool}»."
 E_INTERNAL_ADDRESS = "L'indirizzo non può puntare a una rete interna."
+E_BAD_RESULT = "Lo strumento ha restituito un risultato non valido."
 E_UNREACHABLE = "La fonte non è raggiungibile in questo momento."
 
 _NAME_OPERATION = re.compile(r"^[a-z][a-z_]{2,29}$")
@@ -106,19 +108,20 @@ def _inline(node: Any, defs: dict[str, Any], trail: tuple[str, ...] = ()) -> Any
     return out
 
 
-def _assert_flat(node: Any) -> None:
+def assert_flat_schema(node: Any) -> None:
+    """Solleva ValueError se lo schema contiene oneOf, anyOf, allOf, $ref o $defs a qualunque livello."""
     if isinstance(node, list):
         for item in node:
-            _assert_flat(item)
+            assert_flat_schema(item)
     elif isinstance(node, dict):
         for key, value in node.items():
             if key in _COMBINATORS:
                 raise ValueError(f"lo schema non può contenere «{key}»")
             if key == "properties" and isinstance(value, dict):
                 for sub in value.values():
-                    _assert_flat(sub)
+                    assert_flat_schema(sub)
             else:
-                _assert_flat(value)
+                assert_flat_schema(value)
 
 
 def _quoted(names: Sequence[str]) -> str:
@@ -158,7 +161,7 @@ def tool_schema(operations: Sequence[Operation]) -> dict[str, Any]:
         properties[pname] = {**entry["core"], "description": text}
     schema = {"type": "object", "properties": properties, "required": ["operazione"],
               "additionalProperties": False}
-    _assert_flat(schema)
+    assert_flat_schema(schema)
     return schema
 
 
@@ -321,10 +324,17 @@ def add_source_tool(
             log.warning("Fonte non raggiungibile: strumento=%s operazione=%s errore=%s",
                         name, operation.name, type(exc).__name__)
             return _error(E_UNREACHABLE)
-        if not isinstance(result, dict) or not result.get("source_label"):
-            raise RuntimeError(f"{name}.{operation.name}: il risultato non ha «source_label»")
-        text = json.dumps(result, ensure_ascii=False, default=str)
-        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=json.loads(text))
+        try:
+            if not isinstance(result, dict) or not result.get("source_label"):
+                raise ValueError("senza source_label")
+            text = json.dumps(result, ensure_ascii=False, default=str, allow_nan=False)
+            structured = json.loads(text)
+        except (ValueError, TypeError) as exc:
+            # Un difetto dello strumento: mai il testo dell'eccezione (potrebbe contenere dati), solo il tipo.
+            log.warning("Risultato non valido: strumento=%s operazione=%s errore=%s",
+                        name, operation.name, type(exc).__name__)
+            return _error(E_BAD_RESULT)
+        return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=structured)
 
     registry.add(
         Tool(

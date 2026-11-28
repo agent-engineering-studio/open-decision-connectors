@@ -107,3 +107,8 @@ def test_public_url_refuses_internal_hosts(bad):
 def test_public_url_accepts_public_addresses():
     assert ok(PublicUrl, "https://8.8.8.8/x") == "https://8.8.8.8/x"
     assert ok(PublicUrl, "https://[2606:4700:4700::1111]/") == "https://[2606:4700:4700::1111]/"
+
+
+@pytest.mark.parametrize("bad", ["http://１２７.０.０.１/", "http://127。0。0。1/", "http://ＬＯＣＡＬＨＯＳＴ/"])
+def test_public_url_normalises_the_host_before_checking(bad):
+    assert reason(PublicUrl, bad) == R_INTERNAL
