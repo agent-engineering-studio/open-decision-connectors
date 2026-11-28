@@ -18,8 +18,10 @@ from typing import Any
 
 import httpcore
 import httpx
+from mcp.server.mcpserver.exceptions import ToolError
 
-__all__ = ["UnsafeAddress", "is_internal_address", "is_internal_host", "safe_client"]
+__all__ = ["MAX_BODY_BYTES", "BodyTooLarge", "CappedClient", "UnsafeAddress", "is_internal_address",
+           "is_internal_host", "read_capped", "safe_client"]
 
 _INTERNAL_SUFFIXES = (".localhost", ".local", ".internal", ".localdomain", ".home.arpa", ".lan")
 
@@ -204,3 +206,58 @@ def safe_client(
         trust_env=False,
         headers={"User-Agent": "od-connectors", **(headers or {})},
     )
+
+
+MAX_BODY_BYTES = 5 * 1024 * 1024  # tetto predefinito per il corpo di una risposta
+
+
+class BodyTooLarge(ToolError):
+    """La risposta supera il tetto: si smette di leggerla. Il messaggio è fisso, in italiano."""
+
+
+def _too_large(limit: int) -> BodyTooLarge:
+    return BodyTooLarge(f"La risposta è troppo grande (oltre {limit // (1024 * 1024) or limit} "
+                        f"{'MB' if limit >= 1024 * 1024 else 'byte'}): restringi la richiesta.")
+
+
+async def read_capped(response: httpx.Response, limit_bytes: int | None = None) -> bytes:
+    """Legge il corpo di una risposta in streaming e si ferma oltre ``limit_bytes`` (``MAX_BODY_BYTES``).
+
+    Il tetto vale per i byte DECODIFICATI (una risposta compressa non può gonfiarsi oltre): si conta ciò che si
+    leggerebbe. ``response`` va aperta con ``client.stream(...)``.
+    """
+    limit = MAX_BODY_BYTES if limit_bytes is None else limit_bytes
+    declared = response.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > limit:
+        raise _too_large(limit)
+    body = bytearray()
+    async for chunk in response.aiter_bytes():
+        body += chunk
+        if len(body) > limit:
+            raise _too_large(limit)
+    return bytes(body)
+
+
+class CappedClient:
+    """Avvolge un client (``safe_client``): ``get`` e ``post`` leggono con ``read_capped`` e danno una Response."""
+
+    def __init__(self, inner: httpx.AsyncClient, limit_bytes: int | None = None) -> None:
+        self._inner = inner
+        self._limit = limit_bytes
+
+    async def get(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await self._send("GET", url, **kwargs)
+
+    async def post(self, url: str, **kwargs: Any) -> httpx.Response:
+        return await self._send("POST", url, **kwargs)
+
+    async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        async with self._inner.stream(method, url, **kwargs) as response:
+            content = await read_capped(response, self._limit)
+            skip = {"content-encoding", "content-length", "transfer-encoding"}
+            headers = [(k, v) for k, v in response.headers.multi_items() if k.lower() not in skip]
+            return httpx.Response(response.status_code, headers=headers, content=content,
+                                  request=response.request)
+
+    async def aclose(self) -> None:
+        await self._inner.aclose()
