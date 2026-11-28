@@ -43,6 +43,11 @@ def _walk(node):
             yield from _walk(item)
 
 
+def test_popolazione_theme_includes_statistiche():
+    assert TEMI_ATTESI["popolazione"] == {"statistiche", "census", "centriditalia", "wikidata"}
+    assert "istat" not in TOOL_MODULES and "statistiche" in TOOL_MODULES
+
+
 def test_registry_has_17_tools():
     assert len(TOOL_MODULES) == 17 and set(load_registrars()) == set(TOOL_MODULES)
 

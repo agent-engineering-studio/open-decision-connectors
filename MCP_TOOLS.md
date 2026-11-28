@@ -6,7 +6,7 @@ dicono fonte, librerie, se accetta indirizzi (`accepts_urls`) e il tema.
 | Strumento | Operazioni | Librerie | `accepts_urls` | Tema |
 |---|---|---|---|---|
 | `cataloghi` | `cerca`, `dettaglio`, `righe` | opendata-ckan, opendata-opendatasoft, opendata-socrata | sì (`portale`) | dati-aperti |
-| `istat` | `cerca`, `dettaglio`, `dati` | opendata-sdmx | no | popolazione |
+| `statistiche` | `cerca`, `dettaglio`, `dati` | opendata-sdmx | no | popolazione |
 | `web` | `cerca`, `leggi` | opendata-web | sì (`url`) | dati-aperti |
 | `bdap` | `bilancio` | opendata-bdap | no | finanza-pubblica |
 | `centriditalia` | `cerca`, `dettaglio`, `accoglienza` | opendata-centriditalia | no | popolazione |
@@ -28,9 +28,13 @@ dicono fonte, librerie, se accetta indirizzi (`accepts_urls`) e il tema.
 quello predefinito della libreria. `cerca(piattaforma, testo, portale?, limit 1-20)`, `dettaglio(piattaforma, id,
 portale?)`, `righe(piattaforma, id, testo?, limit 1-100, portale?)`. Per `righe` su CKAN `id` è l'id della risorsa.
 
-## istat
-`cerca(testo, limit 1-50)`, `dettaglio(dataflow_id)` (dimensioni e codici ammessi), `dati(dataflow_id, chiave?, da?,
-a?, ultimi? 1-20)`; `da` e `a` sono periodi `AAAA`, `AAAA-MM` o `AAAA-MM-GG`. Il CSV è troncato a 120000 caratteri.
+## statistiche
+`cerca(testo, limit 1-50, agenzia?)`, `dettaglio(dataflow_id, agenzia?)` (dimensioni e codici ammessi), `dati(dataflow_id,
+chiave?, da?, a?, ultimi? 1-20, agenzia?)`; `da` e `a` sono periodi `AAAA`, `AAAA-MM` o `AAAA-MM-GG`. Il CSV è
+troncato a 120000 caratteri. `agenzia` è `istat` (predefinita), `eurostat` o `ocse`; l'indirizzo di ogni agenzia lo
+sceglie l'operatore (`ISTAT_SDMX_BASE_URL`, `EUROSTAT_SDMX_BASE_URL`, `OECD_SDMX_BASE_URL`), mai chi chiama. Per
+l'`ocse` il `dataflow_id` è `<agencyID>,<id>` (per esempio `OECD.SDD.STES,DSD_STES@DF_CLI`), come lo restituisce
+`cerca` nel campo `id`; con le altre agenzie la virgola è rifiutata. Il nome `istat` non esiste più: è `statistiche`.
 
 ## web
 `cerca(testo, limit 1-20)` richiede `SEARXNG_BASE_URL` nell'ambiente; `leggi(url)` legge una pagina pubblica.
@@ -136,8 +140,8 @@ le reti interne, e leggono il corpo con `CappedClient`/`read_capped`: oltre 5 Mi
 si ferma con un errore in italiano. L'unica eccezione è la ricerca di `web`, che parla col SearXNG dell'operatore.
 
 I salti di redirect si seguono a mano e il loro corpo non si legge mai: solo la risposta finale viene letta, col
-tetto. Anche `istat` legge dal client con tetto; la verifica TLS dell'ISTAT è accesa e la disattiva solo
-l'operatore con `ISTAT_VERIFY_SSL=false`. La cache su disco dell'elenco dei dataflow sta in
+tetto. Anche `statistiche` legge dal client con tetto; la verifica TLS è accesa e la disattiva solo
+l'operatore con `ISTAT_VERIFY_SSL=false`, che vale solo per l'ISTAT (Eurostat e OCSE verificano sempre). La cache su disco dell'elenco dei dataflow sta in
 `~/.cache/opendata-sdmx` (si cambia con `SDMX_PERSISTENT_CACHE_DIR`, vuoto per disattivarla).
 
 ## Non diventano operazioni
@@ -151,8 +155,8 @@ situation room basta l'operazione `cerca`/`dettaglio`; «resta in opendata-ai» 
 - `ckan_datastore_search_sql`: SQL libero sul DataStore, non ammesso (superficie d'attacco); si usa `cataloghi` · `righe`.
 - `ckan_resource_download`: scarico di una risorsa qualunque; non ammesso, si leggono le righe con `cataloghi` · `righe`.
 - `centriditalia_search_sai`, `centriditalia_reference_values`: progetti SAI e valori ammessi dei filtri; esplorazione interna.
-- `istat_get_codelist`, `istat_get_concept`, `istat_territorial_codes`: liste di codici e concetti SDMX; `istat` · `dettaglio` dà già dimensioni e codici ammessi del dataflow.
-- `istat_imprese_comune`: scorciatoia per le imprese di un comune; per ora senza sostituto (si usa `istat` · `cerca`/`dati`).
+- `istat_get_codelist`, `istat_get_concept`, `istat_territorial_codes`: liste di codici e concetti SDMX; `statistiche` · `dettaglio` dà già dimensioni e codici ammessi del dataflow.
+- `istat_imprese_comune`: scorciatoia per le imprese di un comune; per ora senza sostituto (si usa `statistiche` · `cerca`/`dati`).
 - `istat_cache_stats`: diagnostica della cache; esplorazione interna.
 - `opencoesione_search_soggetti`, `opencoesione_funding_capacity`: soggetti attuatori e capacità di spesa; senza sostituto.
 - `opencoesione_reference_values`: valori ammessi dei filtri; un tema fuori elenco dà un errore con l'elenco.

@@ -42,8 +42,8 @@ def test_library_records_lose_text_args_and_exception(redacting, caplog, level):
 
 def test_own_records_stay_intact(redacting, caplog):
     caplog.set_level(logging.INFO)
-    logging.getLogger("od_connectors_toolkit").warning("Fonte non raggiungibile: strumento=%s", "istat")
-    assert "strumento=istat" in caplog.text
+    logging.getLogger("od_connectors_toolkit").warning("Fonte non raggiungibile: strumento=%s", "statistiche")
+    assert "strumento=statistiche" in caplog.text
 
 
 @pytest.mark.parametrize("level", [logging.INFO, logging.DEBUG])

@@ -123,14 +123,17 @@ class SdmxClient:
         self._provided = client  # solo per chi costruisce il client (mai da argomenti dello strumento)
 
     @staticmethod
-    def new_http_client(timeout: float = DEFAULT_TIMEOUT) -> httpx.AsyncClient:
-        """Il client HTTP della libreria (verifica TLS secondo ``ISTAT_VERIFY_SSL``, acceso se non indicato)."""
+    def new_http_client(timeout: float = DEFAULT_TIMEOUT, verify: bool | None = None) -> httpx.AsyncClient:
+        """Il client HTTP della libreria (verifica TLS secondo ``ISTAT_VERIFY_SSL``, acceso se non indicato).
+
+        ``verify=True`` forza la verifica (le altre agenzie non seguono ``ISTAT_VERIFY_SSL``).
+        """
         return httpx.AsyncClient(
             timeout=timeout,
             headers={"User-Agent": USER_AGENT},
             follow_redirects=True,
             max_redirects=3,
-            verify=VERIFY_SSL,
+            verify=VERIFY_SSL if verify is None else verify,
         )
 
     async def __aenter__(self) -> "SdmxClient":

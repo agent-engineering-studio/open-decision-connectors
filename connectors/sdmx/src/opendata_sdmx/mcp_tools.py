@@ -1,14 +1,17 @@
-"""Lo strumento MCP ``istat``: i dataflow dell'ISTAT (SDMX) e i loro dati.
+"""Lo strumento MCP ``statistiche``: i dataflow SDMX di ISTAT, Eurostat e OCSE e i loro dati.
 
-L'indirizzo dell'ISTAT è fisso (lo sceglie l'operatore con ``ISTAT_SDMX_BASE_URL``): chi chiama non passa indirizzi.
+L'indirizzo di ogni agenzia lo sceglie l'operatore (``ISTAT_SDMX_BASE_URL``, ``EUROSTAT_SDMX_BASE_URL``,
+``OECD_SDMX_BASE_URL``): chi chiama sceglie solo l'agenzia, mai un indirizzo.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import Annotated, Any
+from dataclasses import dataclass
+from typing import Annotated, Any, Literal
 from urllib.parse import quote
 
 import httpx
@@ -23,21 +26,37 @@ from od_connectors_toolkit import (
     add_source_tool,
     source_fields,
 )
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
-from opendata_sdmx import SdmxClient, SdmxError, data_path, df_ref
+from opendata_sdmx import SdmxClient, SdmxError, data_path
+from opendata_sdmx import client as sdmx_client
 from opendata_sdmx.client import _normalize_base
 
 __all__ = ["register_tools"]
 
-AGENCY = "IT1"
-LABEL = "ISTAT"
 MAX_CSV_CHARS = 120_000
 MAX_VALUES = 50  # codici mostrati per dimensione
-E_SOURCE = "L'ISTAT non ha risposto in modo utilizzabile."
 E_NOT_FOUND = "Dataflow non trovato: controlla l'identificativo con l'operazione «cerca»."
 
+
+@dataclass(frozen=True)
+class Agenzia:
+    nome: str  # etichetta della fonte
+    elenco: str  # ``dataflow/<elenco>``: l'agenzia SDMX da elencare
+    env: str  # variabile con cui l'operatore sceglie l'indirizzo
+    predefinito: str
+    verifica_da_env: bool  # solo l'ISTAT segue ``ISTAT_VERIFY_SSL``; le altre verificano sempre il TLS
+
+
+AGENZIE: dict[str, Agenzia] = {
+    "istat": Agenzia("ISTAT", "IT1", "ISTAT_SDMX_BASE_URL", "https://esploradati.istat.it/SDMXWS/rest", True),
+    "eurostat": Agenzia("Eurostat", "ESTAT", "EUROSTAT_SDMX_BASE_URL",
+                        "https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1", False),
+    "ocse": Agenzia("OCSE", "all", "OECD_SDMX_BASE_URL", "https://sdmx.oecd.org/public/rest", False),
+}
+
 _DATAFLOW_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,59}$")
+_DATAFLOW_OCSE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.@-]{0,59},[A-Za-z0-9][A-Za-z0-9_.@-]{0,59}$")
 _CHIAVE = re.compile(r"^[A-Za-z0-9_.+@-]{0,200}$")
 _PERIODO = re.compile(r"^\d{4}(-\d{2}(-\d{2})?)?$")
 
@@ -57,10 +76,25 @@ def _ultimi(value: Any) -> int:
     return value
 
 
-DataflowId = Annotated[
-    str, Field(min_length=1, max_length=60),
-    BeforeValidator(_matching(_DATAFLOW_ID, "serve l'identificativo di un dataflow (lettere, cifre, _ . - @)")),
-]
+E_DATAFLOW = "serve l'identificativo di un dataflow (lettere, cifre, _ . - @)"
+
+
+def _dataflow(value: Any) -> str:
+    """Un identificativo, oppure ``<agencyID>,<id>`` (la virgola vale solo per l'OCSE: lo ricontrolla ``_Flow``)."""
+    if not isinstance(value, str) or not (
+            _DATAFLOW_ID.fullmatch(value.strip()) or _DATAFLOW_OCSE.fullmatch(value.strip())):
+        raise ParamReason(E_DATAFLOW)
+    return value.strip()
+
+
+def _agenzia(value: Any) -> str:
+    if not isinstance(value, str) or value.strip() not in AGENZIE:
+        raise ParamReason("l'agenzia è istat, eurostat o ocse")
+    return value.strip()
+
+
+DataflowId = Annotated[str, Field(min_length=1, max_length=121), BeforeValidator(_dataflow)]
+Nome = Annotated[Literal["istat", "eurostat", "ocse"], BeforeValidator(_agenzia)]
 Chiave = Annotated[
     str, Field(max_length=200),
     BeforeValidator(_matching(_CHIAVE, "serve una chiave SDMX (codici separati da punti)")),
@@ -76,17 +110,31 @@ class _Params(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+_AGENZIA = Field("istat", description="Agenzia: istat (predefinita), eurostat o ocse.")
+
+
+class _Flow(_Params):
+    @model_validator(mode="after")
+    def _comma_only_for_ocse(self):
+        if "," in getattr(self, "dataflow_id", "") and self.agenzia != "ocse":  # type: ignore[attr-defined]
+            raise ParamReason(E_DATAFLOW)
+        return self
+
+
 class Cerca(_Params):
     testo: Testo
     limit: Limit(50, 20)
+    agenzia: Nome = _AGENZIA
 
 
-class Dettaglio(_Params):
-    dataflow_id: DataflowId
+class Dettaglio(_Flow):
+    dataflow_id: DataflowId = Field(description="Identificativo; per l'OCSE «agencyID,id» come lo dà «cerca».")
+    agenzia: Nome = _AGENZIA
 
 
-class Dati(_Params):
-    dataflow_id: DataflowId
+class Dati(_Flow):
+    dataflow_id: DataflowId = Field(description="Identificativo; per l'OCSE «agencyID,id» come lo dà «cerca».")
+    agenzia: Nome = _AGENZIA
     chiave: Chiave | None = Field(None, description="Chiave SDMX: un codice per dimensione, separati da punti.")
     da: Periodo | None = Field(None, description="Primo periodo: AAAA, AAAA-MM o AAAA-MM-GG.")
     a: Periodo | None = Field(None, description="Ultimo periodo: AAAA, AAAA-MM o AAAA-MM-GG.")
@@ -94,22 +142,38 @@ class Dati(_Params):
 
 
 @asynccontextmanager
-async def _sdmx() -> AsyncIterator[SdmxClient]:
-    """Il client SDMX con il corpo di ogni risposta, redirect compresi, fermo al tetto del toolkit.
+async def _sdmx(agenzia: str) -> AsyncIterator[SdmxClient]:
+    """Il client SDMX dell'agenzia, con il corpo di ogni risposta, redirect compresi, fermo al tetto del toolkit.
 
-    Il client HTTP è quello della libreria (con la sua verifica TLS, che lo strumento non cambia): l'indirizzo
-    dell'ISTAT lo sceglie l'operatore, quindi non serve ``safe_client``.
+    L'indirizzo lo sceglie l'operatore, quindi non serve ``safe_client``. Il TLS è sempre verificato, tranne per
+    l'ISTAT, dove vale ``ISTAT_VERIFY_SSL`` (letto dalla libreria).
     """
-    http = SdmxClient.new_http_client()
+    ag = AGENZIE[agenzia]
+    http = SdmxClient.new_http_client(verify=sdmx_client.VERIFY_SSL if ag.verifica_da_env else True)
     try:
-        async with SdmxClient(client=CappedClient(http)) as client:
+        async with SdmxClient(base_url=_base(agenzia), client=CappedClient(http)) as client:
             yield client
     finally:
         await http.aclose()
 
 
-def _base() -> str:
-    return _normalize_base(None)
+def _base(agenzia: str) -> str:
+    ag = AGENZIE[agenzia]
+    return _normalize_base(os.getenv(ag.env) or ag.predefinito)
+
+
+def _split(agenzia: str, dataflow_id: str) -> tuple[str, str]:
+    """(agencyID, id): per l'OCSE il dataflow è «agencyID,id», per le altre l'agenzia è quella dell'elenco."""
+    if agenzia == "ocse":
+        agency, _, flow = dataflow_id.partition(",")
+        if flow:
+            return agency, flow
+        return AGENZIE[agenzia].elenco, dataflow_id
+    return AGENZIE[agenzia].elenco, dataflow_id
+
+
+def _seg(value: str) -> str:
+    return quote(value, safe="@")  # già validato: lettere, cifre, _ . - @
 
 
 def _dataflows(payload: dict[str, Any]) -> list[dict[str, Any]]:
@@ -152,43 +216,52 @@ def _dimensions(payload: Any) -> list[dict[str, Any]] | None:
 
 async def _cerca(params: BaseModel) -> dict[str, Any]:
     p: Cerca = params  # type: ignore[assignment]
+    ag = AGENZIE[p.agenzia]
     try:
-        async with _sdmx() as c:
-            payload = await c.get_json(f"dataflow/{AGENCY}")
+        async with _sdmx(p.agenzia) as c:
+            payload = await c.get_json(f"dataflow/{ag.elenco}")
     except SdmxError:
-        raise ToolError(E_SOURCE) from None
+        raise ToolError(f"{ag.nome} non ha risposto in modo utilizzabile.") from None
     every = _dataflows(payload)
+    if p.agenzia == "ocse":  # l'identificativo da riusare in dettaglio e dati è «agencyID,id»
+        every = [{**f, "id": f"{f['agenzia']},{f['id']}"} if f.get("agenzia") else f for f in every]
     needle = p.testo.lower()
     matched = [f for f in every
                if needle in " ".join(str(f.get(k) or "") for k in ("id", "nome", "nome_en")).lower()]
-    results = [{**f, "url": f"{_base()}/dataflow/{AGENCY}/{quote(str(f['id']), safe='')}"}
-               for f in matched[: p.limit]]
+    base = _base(p.agenzia)
+    results = []
+    for f in matched[: p.limit]:
+        agency, flow = _split(p.agenzia, str(f["id"]))
+        results.append({**f, "url": f"{base}/dataflow/{_seg(agency)}/{_seg(flow)}"})
     return {"totale_catalogo": len(every), "trovati": len(matched), "risultati": results,
-            **source_fields(LABEL, f"{_base()}/dataflow/{AGENCY}", None)}
+            **source_fields(ag.nome, f"{base}/dataflow/{ag.elenco}", None)}
 
 
 async def _dettaglio(params: BaseModel) -> dict[str, Any]:
     p: Dettaglio = params  # type: ignore[assignment]
+    ag = AGENZIE[p.agenzia]
+    agency, flow = _split(p.agenzia, p.dataflow_id)
     try:
-        async with _sdmx() as c:
-            payload = await c.get_json(f"dataflow/{df_ref(AGENCY, p.dataflow_id, 'latest')}")
+        async with _sdmx(p.agenzia) as c:
+            payload = await c.get_json(f"dataflow/{_seg(agency)}/{_seg(flow)}/latest")
             flows = _dataflows(payload)
             try:  # le dimensioni sono un di più: senza, la scheda resta valida
-                constraints = await c.get_json(f"availableconstraint/{p.dataflow_id}/all/all",
+                constraints = await c.get_json(f"availableconstraint/{_seg(flow)}/all/all",
                                                params={"mode": "available"})
                 dimensions = _dimensions(constraints)
             except SdmxError:
                 dimensions = None
     except SdmxError:
-        raise ToolError(E_SOURCE) from None
+        raise ToolError(f"{ag.nome} non ha risposto in modo utilizzabile.") from None
     if not flows:
         raise ToolError(E_NOT_FOUND)
     return {"dataflow": flows[0], "dimensioni": dimensions,
-            **source_fields(LABEL, f"{_base()}/dataflow/{AGENCY}/{quote(p.dataflow_id, safe='')}", None)}
+            **source_fields(ag.nome, f"{_base(p.agenzia)}/dataflow/{_seg(agency)}/{_seg(flow)}", None)}
 
 
 async def _dati(params: BaseModel) -> dict[str, Any]:
     p: Dati = params  # type: ignore[assignment]
+    ag = AGENZIE[p.agenzia]
     query: dict[str, Any] = {}
     if p.da:
         query["startPeriod"] = p.da
@@ -196,29 +269,35 @@ async def _dati(params: BaseModel) -> dict[str, Any]:
         query["endPeriod"] = p.a
     if p.ultimi is not None:
         query["lastNObservations"] = p.ultimi
-    path = data_path(p.dataflow_id, p.chiave)
+    if p.agenzia == "ocse":
+        agency, flow = _split(p.agenzia, p.dataflow_id)
+        key = quote(p.chiave.strip(), safe=".+") if p.chiave and p.chiave.strip() else "all"
+        path = f"data/{_seg(agency)},{_seg(flow)},latest/{key}"
+    else:
+        path = data_path(p.dataflow_id, p.chiave)
     try:
-        async with _sdmx() as c:
+        async with _sdmx(p.agenzia) as c:
             csv = await c.get_csv(path, params=query)
     except SdmxError:
-        raise ToolError(E_SOURCE) from None
+        raise ToolError(f"{ag.nome} non ha risposto in modo utilizzabile.") from None
     size = len(csv)
     truncated = size > MAX_CSV_CHARS
     if truncated:
         csv = (csv[:MAX_CSV_CHARS] + f"\n…[CSV troncato a {MAX_CSV_CHARS} caratteri su {size}; "
                "restringi con chiave, da, a o ultimi]")
-    url = str(httpx.URL(f"{_base()}/{path}").copy_merge_params(query))
+    url = str(httpx.URL(f"{_base(p.agenzia)}/{path}").copy_merge_params(query))
     return {"dataflow_id": p.dataflow_id, "csv": csv, "troncato": truncated, "dimensione_caratteri": size,
-            "richiesta": query, **source_fields(LABEL, url, None)}
+            "richiesta": query, **source_fields(ag.nome, url, None)}
 
 
 def register_tools(registry: ToolRegistry, stack: AsyncExitStack) -> None:
     add_source_tool(
         registry,
-        name="istat",
-        intro="Statistiche ufficiali dell'ISTAT (SDMX): cerca i dataflow, ne legge le dimensioni e ne scarica i dati.",
+        name="statistiche",
+        intro="Statistiche ufficiali (SDMX) di ISTAT, Eurostat e OCSE: cerca i dataflow, ne legge le dimensioni e ne "
+              "scarica i dati. `agenzia`: istat (predefinita), eurostat, ocse.",
         operations=[
-            Operation("cerca", "Cerca dataflow ISTAT per parola nel codice o nel nome.", Cerca, _cerca),
+            Operation("cerca", "Cerca dataflow per parola nel codice o nel nome.", Cerca, _cerca),
             Operation("dettaglio", "Scheda di un dataflow: nome, dimensioni e codici ammessi.", Dettaglio,
                       _dettaglio),
             Operation("dati", "Osservazioni di un dataflow in CSV, filtrabili per chiave e periodo.", Dati, _dati),

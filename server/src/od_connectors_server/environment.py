@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import MutableMapping
 
-# Dove «vuoto» ha un significato proprio: ``SDMX_PERSISTENT_CACHE_DIR=`` spegne la cache su disco di ``istat``.
+# Dove «vuoto» ha un significato proprio: ``SDMX_PERSISTENT_CACHE_DIR=`` spegne la cache su disco di ``statistiche``.
 KEEP_EMPTY = frozenset({"SDMX_PERSISTENT_CACHE_DIR"})
 
 

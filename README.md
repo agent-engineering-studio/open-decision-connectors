@@ -21,7 +21,7 @@ in [`MCP_TOOLS.md`](MCP_TOOLS.md).
 |---|---|---|---|---|
 | `cataloghi` | dati-aperti | `cerca`, `dettaglio`, `righe` | opendata-ckan, opendata-opendatasoft, opendata-socrata | sì (`portale`) |
 | `web` | dati-aperti | `cerca`, `leggi` | opendata-web | sì (`url`) |
-| `istat` | popolazione | `cerca`, `dettaglio`, `dati` | opendata-sdmx | no |
+| `statistiche` | popolazione | `cerca`, `dettaglio`, `dati` (con `agenzia`: istat, eurostat, ocse) | opendata-sdmx | no |
 | `census` | popolazione | `indicatori` | opendata-census | no |
 | `centriditalia` | popolazione | `cerca`, `dettaglio`, `accoglienza` | opendata-centriditalia | no |
 | `wikidata` | popolazione | `comune` | opendata-wikidata | no |
@@ -66,7 +66,7 @@ I temi (elenco chiuso di 8, esattamente uno per strumento; il controllo è `TEMI
 | Tema | Strumenti |
 |---|---|
 | `dati-aperti` | `cataloghi`, `web` |
-| `popolazione` | `istat`, `census`, `centriditalia`, `wikidata` |
+| `popolazione` | `statistiche`, `census`, `centriditalia`, `wikidata` |
 | `finanza-pubblica` | `bdap`, `mef` |
 | `investimenti` | `opencoesione`, `openpnrr` |
 | `ambiente` | `sinsir` |
@@ -156,12 +156,13 @@ quell'utente, altrimenti centriditalia risponde «Dati non disponibili».
 | `CKAN_MAX_DOWNLOAD_BYTES` | ckan | `524288` |
 | `CKAN_USER_AGENT` | ckan | `ckan-mcp-server/0.1 (+https://github.com/agent-engineering-studio)` |
 | `HTTP_TIMEOUT` | osm | `30.0` |
+| `EUROSTAT_SDMX_BASE_URL` | sdmx | `https://ec.europa.eu/eurostat/api/dissemination/sdmx/2.1` |
 | `ISTAT_CACHE_MAXSIZE` | sdmx | `512` |
 | `ISTAT_CACHE_TTL_SECONDS` | sdmx | `3600` |
 | `ISTAT_HTTP_TIMEOUT` | sdmx | `60` |
 | `ISTAT_SDMX_BASE_URL` | sdmx | `https://esploradati.istat.it/SDMXWS/rest` |
 | `ISTAT_USER_AGENT` | sdmx | `istat-mcp-server/0.1 (+https://github.com/agent-engineering-studio)` |
-| `ISTAT_VERIFY_SSL` | sdmx | nessuno |
+| `ISTAT_VERIFY_SSL` | sdmx | nessuno (vale solo per l'ISTAT; Eurostat e OCSE verificano sempre il TLS) |
 | `MAP_ATTRIBUTION` | osm | testo di attribuzione OpenStreetMap |
 | `MAP_DEFAULT_ZOOM` | osm | `13` |
 | `MAP_MAX_FEATURES_PER_LAYER` | osm | `5000` |
@@ -201,6 +202,7 @@ quell'utente, altrimenti centriditalia risponde «Dati non disponibili».
 | `OSM_CONTACT_EMAIL` | osm | vuoto |
 | `OSM_USER_AGENT` | osm | `opendata-core/0.1 (agent-engineering-studio)` |
 | `OSRM_URL` | osm | `https://router.project-osrm.org` |
+| `OECD_SDMX_BASE_URL` | sdmx | `https://sdmx.oecd.org/public/rest` |
 | `OTTOMILACENSUS_BASE_URL` | census | `https://ottomilacensus.istat.it/fileadmin/download` |
 | `OTTOMILACENSUS_CACHE_TTL_SECONDS` | census | `604800` |
 | `OTTOMILACENSUS_HTTP_TIMEOUT` | census | `60` |
@@ -304,9 +306,11 @@ operazioni», con il motivo.
 | `ods_dataset_show(dataset_id, base_url)` | `cataloghi` · `dettaglio(piattaforma="opendatasoft", id=dataset_id, …)` |
 | `ods_dataset_records(dataset_id, where, limit, base_url)` | `cataloghi` · `righe(piattaforma="opendatasoft", id=dataset_id, testo, limit, …)`; un `where` ODSQL libero non è più ammesso |
 | `socrata_search_datasets`, `socrata_dataset_show`, `socrata_dataset_records` | `cataloghi` · `cerca` / `dettaglio` / `righe` con `piattaforma="socrata"` |
-| `istat_list_dataflows(query, limit)` | `istat` · `cerca(testo=query, limit)` |
-| `istat_get_dataflow(agency, flow_id)`, `istat_get_structure`, `istat_get_constraints(dataflow_id)` | `istat` · `dettaglio(dataflow_id)` (solo agenzia IT1; dimensioni e codici ammessi) |
-| `istat_get_data(dataflow_id, key, start_period, end_period, last_n)` | `istat` · `dati(dataflow_id, chiave, da, a, ultimi)` |
+| `istat_list_dataflows(query, limit)` | `statistiche` · `cerca(testo=query, limit, agenzia?)` |
+| `istat_get_dataflow(agency, flow_id)`, `istat_get_structure`, `istat_get_constraints(dataflow_id)` | `statistiche` · `dettaglio(dataflow_id, agenzia?)` (dimensioni e codici ammessi) |
+| `istat_get_data(dataflow_id, key, start_period, end_period, last_n)` | `statistiche` · `dati(dataflow_id, chiave, da, a, ultimi, agenzia?)` |
+| gli stessi con `agency="ESTAT"`, o l'istanza Eurostat | `statistiche` con `agenzia="eurostat"` |
+| gli stessi sull'istanza OCSE | `statistiche` con `agenzia="ocse"`: il `dataflow_id` è `<agencyID>,<id>`, come lo restituisce `cerca` |
 | `ispra_risk_indicators(cod_comune)` | nessuna sostituzione: i rischi naturali andranno con la situation room Limen |
 | `centriditalia_search_centri(…codice…)`, `centriditalia_get_centro`, `centriditalia_territorio_aggregate` | `centriditalia` · `cerca(codice_istat)` / `dettaglio(centro_id)` / `accoglienza(codice_istat)` |
 | `opencoesione_search_projects`, `opencoesione_get_project`, `opencoesione_territorial_aggregates` | `opencoesione` · `cerca(codice_istat, tema)` / `dettaglio(clp)` / `totali(codice_istat)` |
