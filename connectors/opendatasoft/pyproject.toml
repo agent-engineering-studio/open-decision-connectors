@@ -12,8 +12,8 @@ dependencies = [
 ]
 
 [project.urls]
-Source = "https://github.com/agent-engineering-studio/opendata-opendatasoft"
-Issues = "https://github.com/agent-engineering-studio/opendata-opendatasoft/issues"
+Source = "https://github.com/agent-engineering-studio/open-decision-connectors/tree/main/connectors/opendatasoft"
+Issues = "https://github.com/agent-engineering-studio/open-decision-connectors/issues"
 
 [build-system]
 requires = ["uv_build>=0.13.6,<0.14"]
@@ -26,14 +26,6 @@ dev = [
     "pytest-httpx>=0.30",
     "ruff>=0.6",
 ]
-
-[tool.ruff]
-line-length = 100
-target-version = "py311"
-
-[tool.ruff.lint]
-# Classic ruff default rule set, pinned: newer ruff releases enlarged the implicit default.
-select = ["E4", "E7", "E9", "F"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
