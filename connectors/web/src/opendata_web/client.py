@@ -56,14 +56,19 @@ class WebClient:
         base_url: str | None = None,
         max_results: int | None = None,
         timeout: float = DEFAULT_TIMEOUT,
+        client: httpx.AsyncClient | None = None,
     ) -> None:
         self._provider = (provider or DEFAULT_PROVIDER).lower()
         self._base_url = base_url or DEFAULT_SEARXNG_BASE_URL
         self._max_results = max_results or DEFAULT_MAX_RESULTS
         self._timeout = timeout
         self._client: httpx.AsyncClient | None = None
+        self._provided = client
 
     async def __aenter__(self) -> "WebClient":
+        if self._provided is not None:
+            self._client = self._provided
+            return self
         self._client = httpx.AsyncClient(
             timeout=self._timeout,
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
@@ -73,7 +78,8 @@ class WebClient:
 
     async def __aexit__(self, *exc: object) -> None:
         if self._client is not None:
-            await self._client.aclose()
+            if self._provided is None:  # a client passed in by the caller is closed by the caller
+                await self._client.aclose()
             self._client = None
 
     async def search(

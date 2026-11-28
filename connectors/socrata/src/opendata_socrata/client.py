@@ -54,11 +54,15 @@ def _host(base_url: str | None) -> str:
 class SocrataClient:
     """Thin async wrapper around the Socrata Discovery, Views and SODA APIs."""
 
-    def __init__(self, timeout: float = DEFAULT_TIMEOUT) -> None:
+    def __init__(self, timeout: float = DEFAULT_TIMEOUT, client: httpx.AsyncClient | None = None) -> None:
         self._timeout = timeout
         self._client: httpx.AsyncClient | None = None
+        self._provided = client
 
     async def __aenter__(self) -> "SocrataClient":
+        if self._provided is not None:
+            self._client = self._provided
+            return self
         self._client = httpx.AsyncClient(
             timeout=self._timeout,
             headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
@@ -68,7 +72,8 @@ class SocrataClient:
 
     async def __aexit__(self, *exc: object) -> None:
         if self._client is not None:
-            await self._client.aclose()
+            if self._provided is None:  # a client passed in by the caller is closed by the caller
+                await self._client.aclose()
             self._client = None
 
     async def _get(self, url: str, *, params: dict[str, Any]) -> Any:

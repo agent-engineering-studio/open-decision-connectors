@@ -57,5 +57,5 @@ select = ["E4", "E7", "E9", "F"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "--import-mode=importlib"
+addopts = "--import-mode=importlib --ignore-glob=*/_from_opendata_ai/*"
 testpaths = ["packages", "server", "connectors", "tools/tests"]
