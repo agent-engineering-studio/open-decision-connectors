@@ -9,3 +9,4 @@ adheres to [Semantic Versioning](https://semver.org/).
 ### Added
 
 - Extracted from opendata-ai `opendata_core.web`.
+- Release workflow: a tag `vX.Y.Z` publishes to PyPI through trusted publishing.
