@@ -1,0 +1,56 @@
+[project]
+name = "od-connectors-server"
+version = "0.1.0"
+description = "Un solo server MCP per tutte le fonti di dati aperti italiani"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Agent Engineering Studio" }]
+classifiers = ["Private :: Do Not Upload"]
+dependencies = [
+    "od-connectors-toolkit",
+    "mcp>=2.3,<3",
+    "starlette>=0.40",
+    "uvicorn>=0.30",
+    "opendata-bdap[tools]",
+    "opendata-census[tools]",
+    "opendata-centriditalia[tools]",
+    "opendata-ckan[tools]",
+    "opendata-gtfs[tools]",
+    "opendata-landscape[tools]",
+    "opendata-mef[tools]",
+    "opendata-miur[tools]",
+    "opendata-opencoesione[tools]",
+    "opendata-openpnrr[tools]",
+    "opendata-osm[tools]",
+    "opendata-pug[tools]",
+    "opendata-salute[tools]",
+    "opendata-sdmx[tools]",
+    "opendata-sin-sir[tools]",
+    "opendata-web[tools]",
+    "opendata-wikidata[tools]",
+]
+
+[project.scripts]
+od-connectors = "od_connectors_server.main:main"
+
+[project.urls]
+Source = "https://github.com/agent-engineering-studio/open-decision-connectors/tree/main/server"
+Issues = "https://github.com/agent-engineering-studio/open-decision-connectors/issues"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "httpx>=0.27",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

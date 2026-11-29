@@ -1,0 +1,61 @@
+[project]
+name = "open-decision-connectors"
+version = "0.0.0"
+description = "Connettori di dati aperti italiani: librerie e server MCP"
+requires-python = ">=3.11"
+license = "MIT"
+
+[tool.uv]
+package = false
+
+[tool.uv.workspace]
+members = ["packages/*", "server", "connectors/*"]
+
+[tool.uv.sources]
+od-connectors-server = { workspace = true }
+od-connectors-toolkit = { workspace = true }
+opendata-bdap = { workspace = true }
+opendata-census = { workspace = true }
+opendata-centriditalia = { workspace = true }
+opendata-ckan = { workspace = true }
+opendata-gtfs = { workspace = true }
+opendata-landscape = { workspace = true }
+opendata-mef = { workspace = true }
+opendata-miur = { workspace = true }
+opendata-opencoesione = { workspace = true }
+opendata-opendatasoft = { workspace = true }
+opendata-openpnrr = { workspace = true }
+opendata-osm = { workspace = true }
+opendata-pug = { workspace = true }
+opendata-salute = { workspace = true }
+opendata-sdmx = { workspace = true }
+opendata-sin-sir = { workspace = true }
+opendata-socrata = { workspace = true }
+opendata-web = { workspace = true }
+opendata-wikidata = { workspace = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=0.24",
+    "pytest-httpx>=0.30",
+    "respx>=0.21",
+    "aiosqlite>=0.20",
+    "ruff>=0.8",
+    "uvicorn>=0.30",
+    "pyyaml>=6",
+]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"
+
+[tool.ruff.lint]
+# Classic ruff default rule set, pinned: newer ruff releases enlarged the implicit default.
+select = ["E4", "E7", "E9", "F"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "--import-mode=importlib"
+testpaths = ["packages", "server", "connectors", "tools/tests"]

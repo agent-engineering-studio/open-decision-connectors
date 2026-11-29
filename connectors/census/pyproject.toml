@@ -1,0 +1,42 @@
+[project]
+name = "opendata-census"
+version = "0.1.0"
+description = "Connectors for municipal census data from 8milaCensus (housing, education, labour, welfare)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Agent Engineering Studio" }]
+dependencies = [
+    "httpx>=0.27.0",
+    "cachetools>=5.3.0",
+]
+
+[project.optional-dependencies]
+tools = [
+    "od-connectors-toolkit",
+    "mcp>=2.3,<3",
+]
+
+[project.urls]
+Source = "https://github.com/agent-engineering-studio/open-decision-connectors/tree/main/connectors/census"
+Issues = "https://github.com/agent-engineering-studio/open-decision-connectors/issues"
+
+[build-system]
+requires = ["uv_build>=0.13.6,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.2",
+    "pytest-asyncio>=0.23",
+    "pytest-httpx>=0.30",
+    "ruff>=0.6",
+    "od-connectors-toolkit",
+    "mcp>=2.3,<3",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
